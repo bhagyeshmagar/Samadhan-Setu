@@ -1,5 +1,6 @@
 package `in`.samadhansetu.android.data.api
 
+import android.os.Build
 import `in`.samadhansetu.android.BuildConfig
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -18,8 +19,32 @@ import java.util.concurrent.TimeUnit
  */
 object RetrofitClient {
 
+    fun isEmulator(): Boolean {
+        val fp = Build.FINGERPRINT.lowercase()
+        val model = Build.MODEL.lowercase()
+        val brand = Build.BRAND.lowercase()
+        val device = Build.DEVICE.lowercase()
+        val product = Build.PRODUCT.lowercase()
+        return fp.startsWith("generic") ||
+            fp.startsWith("unknown") ||
+            model.contains("google_sdk") ||
+            model.contains("emulator") ||
+            model.contains("android sdk built for") ||
+            Build.MANUFACTURER.lowercase().contains("genymotion") ||
+            (brand.startsWith("generic") && device.startsWith("generic")) ||
+            product.contains("sdk_gphone") ||
+            product.contains("emulator") ||
+            product.contains("simulator")
+    }
+
+    fun defaultBaseUrl(): String = if (BuildConfig.DEBUG) {
+        if (isEmulator()) "http://10.0.2.2:8000" else "http://127.0.0.1:8000"
+    } else {
+        BuildConfig.DEFAULT_API_BASE_URL
+    }
+
     @Volatile
-    var baseUrl: String = normalizeBaseUrl(BuildConfig.DEFAULT_API_BASE_URL)
+    var baseUrl: String = normalizeBaseUrl(defaultBaseUrl())
         private set
 
     @Volatile
@@ -34,7 +59,7 @@ object RetrofitClient {
     }
 
     fun normalizeBaseUrl(raw: String): String {
-        val trimmed = raw.trim().ifBlank { BuildConfig.DEFAULT_API_BASE_URL }
+        val trimmed = raw.trim().ifBlank { defaultBaseUrl() }
         val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             trimmed
         } else {

@@ -81,6 +81,35 @@ backend/output.txt
 .idea/
 *.swp
 *.swo
+*.iml
+
+# === Android / Gradle ===
+.gradle/
+android/.gradle/
+**/.gradle/
+.kotlin/
+android/.kotlin/
+android/build/
+android/**/build/
+local.properties
+android/local.properties
+.cxx/
+.externalNativeBuild/
+captures/
+.navigation/
+proguard/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.jar
+*.aar
+*.hprof
+*.jks
+*.keystore
+android/app/google-services.json
+output-metadata.json
 
 # === Local Planning & Design Docs (not for version control) ===
 samadhan_master_plan.md

@@ -6,7 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import `in`.samadhansetu.android.BuildConfig
+import `in`.samadhansetu.android.data.api.RetrofitClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -37,7 +37,7 @@ class AppPreferences(context: Context) {
     val userName: Flow<String?> = store.data.map { it[KEY_USER_NAME] }
     val userEmail: Flow<String?> = store.data.map { it[KEY_USER_EMAIL] }
     val baseUrl: Flow<String> = store.data.map {
-        it[KEY_BASE_URL]?.takeIf { url -> url.isNotBlank() } ?: BuildConfig.DEFAULT_API_BASE_URL
+        it[KEY_BASE_URL]?.takeIf { url -> url.isNotBlank() } ?: RetrofitClient.defaultBaseUrl()
     }
     val language: Flow<String> = store.data.map { it[KEY_LANGUAGE] ?: "en" }
     val theme: Flow<String> = store.data.map { it[KEY_THEME] ?: "system" }

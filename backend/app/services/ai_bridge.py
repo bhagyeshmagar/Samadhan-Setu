@@ -26,20 +26,28 @@ try:
     import numpy as np
     SBERT_AVAILABLE = True
     logger.info("[AI Bridge] sentence-transformers available, ready to load model")
-except ImportError as e:
-    logger.warning(f"[AI Bridge] sentence-transformers not available: {e}")
+except Exception as e:
+    logger.warning("[AI Bridge] sentence-transformers unavailable (%s) — using lexical fallback", e)
+    SentenceTransformer = None
     np = None
+
 
 ComplaintWrapper = namedtuple("ComplaintWrapper", ["id", "description", "category", "ward"])
 
 
 def _get_sbert_model():
     """Lazy-load the SBERT model on first use."""
-    global sbert_model
+    global sbert_model, SBERT_AVAILABLE
     if sbert_model is None and SBERT_AVAILABLE:
-        logger.info("[AI Bridge] Loading SBERT model (first request may take time)...")
-        sbert_model = SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')
-        logger.info("[AI Bridge] SBERT model loaded!")
+        try:
+            logger.info("[AI Bridge] Loading SBERT model (first request may take time)...")
+            sbert_model = SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')
+            logger.info("[AI Bridge] SBERT model loaded!")
+        except Exception as e:
+            logger.warning("[AI Bridge] Failed to initialize SBERT model (%s) — falling back", e)
+            SBERT_AVAILABLE = False
+            AIBridge.sbert_available = False
+            return None
     return sbert_model
 
 

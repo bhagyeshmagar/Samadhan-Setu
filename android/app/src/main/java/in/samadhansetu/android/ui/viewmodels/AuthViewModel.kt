@@ -111,10 +111,10 @@ class AuthViewModel(private val prefs: AppPreferences) : ViewModel() {
     }
 
     fun updateBaseUrl(newUrl: String, testAfter: Boolean = false) {
+        val normalized = RetrofitClient.normalizeBaseUrl(newUrl).trimEnd('/')
+        RetrofitClient.configure(newBaseUrl = normalized)
         viewModelScope.launch {
-            val normalized = RetrofitClient.normalizeBaseUrl(newUrl).trimEnd('/')
             prefs.setBaseUrl(normalized)
-            RetrofitClient.configure(newBaseUrl = normalized)
             if (testAfter) testConnection()
         }
     }

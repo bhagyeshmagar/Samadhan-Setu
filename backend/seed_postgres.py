@@ -19,7 +19,6 @@ if hasattr(sys.stdout, "reconfigure"):
 from sqlalchemy import select
 from app.db.session import async_engine, AsyncSessionLocal
 from app.models.orm import (
-    Base,
     User,
     UserRole,
     Department,
@@ -37,6 +36,129 @@ from app.models.orm import (
 )
 from app.auth import get_password_hash
 
+async def _ensure_workflow_demo_roster(session, pwd: str) -> None:
+    """Idempotently ensure all multi-role demo accounts, teams, and officers exist."""
+    depts = (await session.execute(select(Department))).scalars().all()
+    dept_by_name = {d.name: d for d in depts}
+    roads_dept = dept_by_name.get("Roads & Transport")
+    water_dept = dept_by_name.get("Water Supply")
+    elec_dept = dept_by_name.get("Electricity")
+
+    if not roads_dept:
+        return
+
+    user_specs = [
+        ("citizen@demo.com", "9876543210", "Rajesh Kumar", UserRole.CITIZEN, "Ward 12 - Dadar", "400028"),
+        ("priya@demo.com", "9876543211", "Priya Sharma", UserRole.CITIZEN, "Ward 8 - Andheri", "400058"),
+        ("nodal@roads.gov.in", "9876543220", "Amit Verma", UserRole.NODAL_OFFICER, "Ward 12 - Dadar", None),
+        ("inspector1@roads.gov.in", "9876543223", "Sneha Kulkarni", UserRole.INSPECTION_OFFICER, "Ward 12 - Dadar", None),
+        ("inspector2@roads.gov.in", "9876543224", "Rohan Patil", UserRole.INSPECTION_OFFICER, "Ward 14 - Mahim", None),
+        ("teamlead1@roads.gov.in", "9876543225", "Suresh Jadhav", UserRole.TEAM_LEAD, "Ward 12 - Dadar", None),
+        ("teamlead2@roads.gov.in", "9876543226", "Deepak Pawar", UserRole.TEAM_LEAD, "Ward 14 - Mahim", None),
+        ("nodal@water.gov.in", "9876543221", "Sunita Devi", UserRole.NODAL_OFFICER, "Ward 8 - Andheri", None),
+        ("nodal@electricity.gov.in", "9876543222", "Ramesh Gupta", UserRole.NODAL_OFFICER, "Ward 5 - Bandra", None),
+        ("supervisor@samadhan.gov.in", "9876543205", "Vikram Deshmukh", UserRole.SUPERVISOR, "Ward 12 - Dadar", None),
+        ("admin@samadhan.gov.in", "9876543200", "District Collector", UserRole.ADMIN, None, None),
+    ]
+
+    users_by_email = {}
+    created_users = 0
+    for email, phone, name, role, ward, pincode in user_specs:
+        existing = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+        if existing:
+            users_by_email[email] = existing
+            continue
+        phone_taken = (
+            await session.execute(select(User.id).where(User.phone == phone))
+        ).scalar_one_or_none()
+        user = User(
+            id=uuid.uuid4(),
+            email=email,
+            phone=None if phone_taken else phone,
+            name=name,
+            password_hash=pwd,
+            role=role,
+            ward=ward,
+            city="Mumbai",
+            state="Maharashtra",
+            pincode=pincode,
+            is_verified=True,
+        )
+        session.add(user)
+        users_by_email[email] = user
+        created_users += 1
+
+    await session.flush()
+
+    team_specs = [
+        ("TEAM-ROADS-DDR", "Dadar Quick Response Pothole Squad", roads_dept.id, 15, 2, ["Ward 12 - Dadar"], "teamlead1@roads.gov.in", "roads.dadar@samadhan.gov.in"),
+        ("TEAM-ROADS-MHM", "Mahim Drain & Resurfacing Squad", roads_dept.id, 12, 1, ["Ward 14 - Mahim"], "teamlead2@roads.gov.in", "roads.mahim@samadhan.gov.in"),
+    ]
+    teams_by_code = {}
+    for code, tname, dept_id, cap, active, wards, lead_email, contact in team_specs:
+        t = (await session.execute(select(Team).where(Team.code == code))).scalar_one_or_none()
+        if not t:
+            t = Team(
+                id=uuid.uuid4(),
+                department_id=dept_id,
+                name=tname,
+                code=code,
+                daily_capacity=cap,
+                active_tasks=active,
+                ward_coverage=wards,
+                head_officer_id=users_by_email[lead_email].id,
+                contact_email=contact,
+            )
+            session.add(t)
+        teams_by_code[code] = t
+
+    await session.flush()
+
+    officer_specs = [
+        ("nodal@roads.gov.in", roads_dept.id, "NODAL-ROADS-001", "Nodal Officer (Roads & Transport)", "nodal_officer", None, ["Ward 12 - Dadar", "Ward 14 - Mahim"], 25, 4, 89, 4.7),
+        ("inspector1@roads.gov.in", roads_dept.id, "INSP-ROADS-001", "Junior Inspection Engineer (Zone A)", "inspection_officer", None, ["Ward 12 - Dadar"], 15, 2, 42, 4.8),
+        ("inspector2@roads.gov.in", roads_dept.id, "INSP-ROADS-002", "Field Site Inspector (Zone B)", "inspection_officer", None, ["Ward 14 - Mahim"], 15, 1, 37, 4.6),
+        ("teamlead1@roads.gov.in", roads_dept.id, "TL-ROADS-001", "Team Lead — Dadar Pothole Squad", "team_lead", teams_by_code["TEAM-ROADS-DDR"].id, ["Ward 12 - Dadar"], 15, 2, 58, 4.7),
+        ("teamlead2@roads.gov.in", roads_dept.id, "TL-ROADS-002", "Team Lead — Mahim Resurfacing Squad", "team_lead", teams_by_code["TEAM-ROADS-MHM"].id, ["Ward 14 - Mahim"], 12, 1, 31, 4.5),
+        ("supervisor@samadhan.gov.in", roads_dept.id, "SUP-ROADS-001", "Appellate Supervisor (Civic Governance)", "supervisor", None, ["Ward 12 - Dadar", "Ward 14 - Mahim"], 20, 0, 15, 4.9),
+    ]
+    if water_dept:
+        officer_specs.append(("nodal@water.gov.in", water_dept.id, "NODAL-WATER-001", "Nodal Officer (Water Works)", "nodal_officer", None, ["Ward 8 - Andheri", "Ward 9 - Juhu"], 20, 2, 64, 4.5))
+    if elec_dept:
+        officer_specs.append(("nodal@electricity.gov.in", elec_dept.id, "NODAL-ELEC-001", "Nodal Officer (Electrical)", "nodal_officer", None, ["Ward 5 - Bandra"], 15, 1, 112, 4.8))
+
+    created_officers = 0
+    for email, dept_id, emp_id, designation, orole, tid, wards, max_c, act_c, res_c, rating in officer_specs:
+        u = users_by_email[email]
+        existing_off = (
+            await session.execute(
+                select(Officer).where((Officer.user_id == u.id) | (Officer.employee_id == emp_id))
+            )
+        ).scalar_one_or_none()
+        if not existing_off:
+            session.add(
+                Officer(
+                    id=uuid.uuid4(),
+                    user_id=u.id,
+                    department_id=dept_id,
+                    employee_id=emp_id,
+                    designation=designation,
+                    officer_role=orole,
+                    team_id=tid,
+                    jurisdiction_wards=wards,
+                    max_active_complaints=max_c,
+                    current_active_count=act_c,
+                    total_resolved=res_c,
+                    rating=rating,
+                )
+            )
+            created_officers += 1
+
+    await session.commit()
+    if created_users or created_officers:
+        print(f"✓ Synced multi-role roster (+{created_users} users, +{created_officers} officers)")
+
+
 async def seed_data():
     from app.config import settings
     env = (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or settings.ENVIRONMENT or "development").lower()
@@ -46,12 +168,15 @@ async def seed_data():
 
     print("🌱 Connecting to PostgreSQL to seed demo data...")
     now = datetime.now(timezone.utc)
+    default_pwd = os.getenv("SEED_DEFAULT_PASSWORD", "demo123")
+    pwd = get_password_hash(default_pwd)
 
     async with AsyncSessionLocal() as session:
-        # Check if already seeded
+        # Check if already seeded; still ensure missing workflow demo accounts exist
         res = await session.execute(select(User).where(User.email == "admin@samadhan.gov.in"))
         if res.scalars().first():
-            print("Database already seeded with demo accounts. Skipping.")
+            await _ensure_workflow_demo_roster(session, pwd)
+            print("Database already seeded; verified all multi-role demo accounts.")
             return
 
         # 1. DEPARTMENTS
@@ -150,9 +275,6 @@ async def seed_data():
         session.add_all(sla_rules)
 
         # 4. USERS
-        default_pwd = os.getenv("SEED_DEFAULT_PASSWORD", "demo123")
-        pwd = get_password_hash(default_pwd)
-
         citizen1 = User(
             id=uuid.uuid4(),
             email="citizen@demo.com",
@@ -264,6 +386,18 @@ async def seed_data():
             state="Maharashtra",
             is_verified=True,
         )
+        supervisor_user = User(
+            id=uuid.uuid4(),
+            email="supervisor@samadhan.gov.in",
+            phone="9876543205",
+            name="Vikram Deshmukh",
+            password_hash=pwd,
+            role=UserRole.SUPERVISOR,
+            ward="Ward 12 - Dadar",
+            city="Mumbai",
+            state="Maharashtra",
+            is_verified=True,
+        )
         admin_user = User(
             id=uuid.uuid4(),
             email="admin@samadhan.gov.in",
@@ -280,10 +414,10 @@ async def seed_data():
             citizen1, citizen2, nodal_roads_user,
             inspector1_roads_user, inspector2_roads_user,
             teamlead1_roads_user, teamlead2_roads_user,
-            officer_water_user, officer_elec_user, admin_user
+            officer_water_user, officer_elec_user, supervisor_user, admin_user
         ])
         await session.flush()
-        print("✓ Created 10 Multi-Role Demo Users")
+        print("✓ Created 11 Multi-Role Demo Users")
 
         # 5. FIELD TEAMS & OFFICERS
         team_roads = Team(
@@ -404,9 +538,22 @@ async def seed_data():
             total_resolved=112,
             rating=4.8,
         )
+        supervisor_roads = Officer(
+            id=uuid.uuid4(),
+            user_id=supervisor_user.id,
+            department_id=dept_map["Roads & Transport"].id,
+            employee_id="SUP-ROADS-001",
+            designation="Appellate Supervisor (Civic Governance)",
+            officer_role="supervisor",
+            jurisdiction_wards=["Ward 12 - Dadar", "Ward 14 - Mahim"],
+            max_active_complaints=20,
+            current_active_count=0,
+            total_resolved=15,
+            rating=4.9,
+        )
         session.add_all([
             officer_roads, inspector1_roads, inspector2_roads,
-            teamlead1_roads, teamlead2_roads, officer_water, officer_elec
+            teamlead1_roads, teamlead2_roads, officer_water, officer_elec, supervisor_roads
         ])
         await session.flush()
 
@@ -597,8 +744,16 @@ async def seed_data():
         print("  Team Lead 2:    teamlead2@roads.gov.in / demo123")
         print("  Nodal Water:    nodal@water.gov.in / demo123")
         print("  Nodal Elec:     nodal@electricity.gov.in / demo123")
+        print("  Supervisor:     supervisor@samadhan.gov.in / demo123")
         print("  Admin:          admin@samadhan.gov.in / demo123")
         print("=" * 55)
 
+async def _run():
+    try:
+        await seed_data()
+    finally:
+        await async_engine.dispose()
+
+
 if __name__ == "__main__":
-    asyncio.run(seed_data())
+    asyncio.run(_run())

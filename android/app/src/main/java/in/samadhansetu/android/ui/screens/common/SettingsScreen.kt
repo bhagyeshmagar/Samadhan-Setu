@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import `in`.samadhansetu.android.BuildConfig
+import `in`.samadhansetu.android.data.api.RetrofitClient
 import `in`.samadhansetu.android.ui.components.FlatGovCard
 import `in`.samadhansetu.android.ui.components.SamadhanTopBar
 import `in`.samadhansetu.android.ui.components.ZeroPillMetaLine
@@ -19,6 +20,7 @@ import `in`.samadhansetu.android.ui.theme.LocalSamadhanColors
 import `in`.samadhansetu.android.ui.theme.TabularMonoStyle
 import `in`.samadhansetu.android.ui.viewmodels.AuthViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     authViewModel: AuthViewModel,
@@ -31,7 +33,7 @@ fun SettingsScreen(
     val role by authViewModel.role.collectAsState(initial = "")
     val theme by authViewModel.theme.collectAsState(initial = "system")
     val lang by authViewModel.language.collectAsState(initial = "en")
-    val baseUrl by authViewModel.baseUrl.collectAsState(initial = BuildConfig.DEFAULT_API_BASE_URL)
+    val baseUrl by authViewModel.baseUrl.collectAsState(initial = RetrofitClient.defaultBaseUrl())
     val serverMsg by authViewModel.serverTestMessage.collectAsState()
 
     var urlDraft by remember(baseUrl) { mutableStateOf(baseUrl) }
@@ -98,6 +100,26 @@ fun SettingsScreen(
                     textStyle     = MaterialTheme.typography.bodySmall.merge(TabularMonoStyle),
                     modifier      = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement   = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        "Emulator 10.0.2.2" to "http://10.0.2.2:8000",
+                        "USB 127.0.0.1"     to "http://127.0.0.1:8000",
+                        "PC LAN"            to BuildConfig.LAN_API_BASE_URL,
+                        "Cloud Default"     to BuildConfig.CLOUD_API_BASE_URL,
+                    ).distinctBy { it.second }.forEach { (chipLabel, target) ->
+                        AssistChip(
+                            onClick = {
+                                urlDraft = target
+                                authViewModel.updateBaseUrl(target, testAfter = true)
+                            },
+                            label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { authViewModel.updateBaseUrl(urlDraft, testAfter = true) }) {

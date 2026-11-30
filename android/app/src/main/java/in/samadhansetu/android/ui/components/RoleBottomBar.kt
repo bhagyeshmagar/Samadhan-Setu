@@ -1,6 +1,9 @@
 package `in`.samadhansetu.android.ui.components
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -34,12 +37,12 @@ fun navItemsForRole(role: String?, s: AppStrings, unreadCount: Int): List<Bottom
             BottomNavItem(Screen.Settings.route,       s.tabSettings, Icons.Default.Settings),
         )
         AppRoles.NODAL_OFFICER, AppRoles.OFFICER -> listOf(
-            BottomNavItem(Screen.NodalQueue.route,     s.tabQueue,    Icons.Default.Assignment),
+            BottomNavItem(Screen.NodalQueue.route,     s.tabQueue,    Icons.AutoMirrored.Filled.Assignment),
             BottomNavItem(Screen.Notifications.route,  s.tabAlerts,   Icons.Default.Notifications, unreadCount),
             BottomNavItem(Screen.Settings.route,       s.tabSettings, Icons.Default.Settings),
         )
         AppRoles.INSPECTION_OFFICER -> listOf(
-            BottomNavItem(Screen.InspectorDesk.route,  s.tabInspect,  Icons.Default.FactCheck),
+            BottomNavItem(Screen.InspectorDesk.route,  s.tabInspect,  Icons.AutoMirrored.Filled.FactCheck),
             BottomNavItem(Screen.Notifications.route,  s.tabAlerts,   Icons.Default.Notifications, unreadCount),
             BottomNavItem(Screen.Settings.route,       s.tabSettings, Icons.Default.Settings),
         )

@@ -1,8 +1,25 @@
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+fun detectHostLanIp(): String = runCatching {
+    NetworkInterface.getNetworkInterfaces().toList()
+        .asSequence()
+        .filter { it.isUp && !it.isLoopback && !it.isVirtual }
+        .filterNot { iface ->
+            val name = iface.displayName.lowercase()
+            name.contains("vethernet") || name.contains("wsl") || name.contains("docker") || name.contains("virtual")
+        }
+        .flatMap { it.inetAddresses.toList().asSequence() }
+        .filterIsInstance<Inet4Address>()
+        .firstOrNull { it.isSiteLocalAddress && !it.isLoopbackAddress }
+        ?.hostAddress
+}.getOrNull() ?: "127.0.0.1"
 
 android {
     namespace = "in.samadhansetu.android"
@@ -17,12 +34,29 @@ android {
 
         buildConfigField(
             "String",
+            "CLOUD_API_BASE_URL",
+            "\"https://ais-pre-wjyvumhdyji3gkejck4p2g-197793498941.asia-southeast1.run.app\"",
+        )
+        buildConfigField(
+            "String",
+            "LAN_API_BASE_URL",
+            "\"http://${detectHostLanIp()}:8000\"",
+        )
+        buildConfigField(
+            "String",
             "DEFAULT_API_BASE_URL",
-            "\"https://ais-pre-wjyvumhdyji3gkejck4p2g-197793498941.asia-southeast1.run.app\""
+            "\"https://ais-pre-wjyvumhdyji3gkejck4p2g-197793498941.asia-southeast1.run.app\"",
         )
     }
 
     buildTypes {
+        debug {
+            buildConfigField(
+                "String",
+                "DEFAULT_API_BASE_URL",
+                "\"http://10.0.2.2:8000\"",
+            )
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

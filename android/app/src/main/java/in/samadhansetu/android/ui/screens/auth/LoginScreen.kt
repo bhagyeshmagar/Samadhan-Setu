@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import `in`.samadhansetu.android.BuildConfig
+import `in`.samadhansetu.android.data.api.RetrofitClient
 import `in`.samadhansetu.android.ui.components.CivicBridgeEmblem
 import `in`.samadhansetu.android.ui.components.FlatGovCard
 import `in`.samadhansetu.android.ui.components.TricolorTopAccent
@@ -30,6 +31,7 @@ import `in`.samadhansetu.android.ui.theme.TabularMonoStyle
 import `in`.samadhansetu.android.ui.viewmodels.AuthState
 import `in`.samadhansetu.android.ui.viewmodels.AuthViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LoginScreen(
     authViewModel: AuthViewModel,
@@ -40,7 +42,7 @@ fun LoginScreen(
     val state by authViewModel.state.collectAsState()
     val currentLang by authViewModel.language.collectAsState(initial = "en")
     val currentTheme by authViewModel.theme.collectAsState(initial = "system")
-    val savedBaseUrl by authViewModel.baseUrl.collectAsState(initial = BuildConfig.DEFAULT_API_BASE_URL)
+    val savedBaseUrl by authViewModel.baseUrl.collectAsState(initial = RetrofitClient.defaultBaseUrl())
     val serverTestMsg by authViewModel.serverTestMessage.collectAsState()
 
     var isRegisterMode by remember { mutableStateOf(false) }
@@ -212,6 +214,11 @@ fun LoginScreen(
 
                     Button(
                         onClick = {
+                            if (showServerBox && urlInput.isNotBlank() &&
+                                urlInput.trim().trimEnd('/') != savedBaseUrl.trim().trimEnd('/')
+                            ) {
+                                authViewModel.updateBaseUrl(urlInput, testAfter = false)
+                            }
                             if (isRegisterMode) authViewModel.register(name, email, phone, password)
                             else authViewModel.login(email, password)
                         },
@@ -260,15 +267,24 @@ fun LoginScreen(
                             textStyle     = MaterialTheme.typography.bodySmall.merge(TabularMonoStyle),
                             modifier      = Modifier.fillMaxWidth(),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AssistChip(
-                                onClick = { urlInput = "http://10.0.2.2:8000" },
-                                label   = { Text("Emulator 10.0.2.2", style = MaterialTheme.typography.labelSmall) },
-                            )
-                            AssistChip(
-                                onClick = { urlInput = BuildConfig.DEFAULT_API_BASE_URL },
-                                label   = { Text("Cloud Default", style = MaterialTheme.typography.labelSmall) },
-                            )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement   = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                "Emulator 10.0.2.2" to "http://10.0.2.2:8000",
+                                "USB 127.0.0.1"     to "http://127.0.0.1:8000",
+                                "PC LAN"            to BuildConfig.LAN_API_BASE_URL,
+                                "Cloud Default"     to BuildConfig.CLOUD_API_BASE_URL,
+                            ).distinctBy { it.second }.forEach { (chipLabel, target) ->
+                                AssistChip(
+                                    onClick = {
+                                        urlInput = target
+                                        authViewModel.updateBaseUrl(target, testAfter = true)
+                                    },
+                                    label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
