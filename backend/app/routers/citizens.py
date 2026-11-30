@@ -18,12 +18,13 @@ from fastapi import (
     APIRouter, Depends, HTTPException, status,
     Query, File, UploadFile, BackgroundTasks,
 )
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.session import get_async_session, get_db_session
-from ..auth import get_current_user
-from ..models.orm import User, Complaint, CitizenFeedback, AuditLog
+from ..auth import get_current_user, get_current_user_optional
+from ..models.orm import User, Complaint, CitizenFeedback, AuditLog, ComplaintVote, ComplaintComment
 from ..models.orm.enums import ComplaintStatus, ComplaintPriority, UserRole, VoteType, MediaType
 from ..repositories.complaint_repo import ComplaintRepository
 from ..repositories.department_repo import DepartmentRepository
@@ -116,9 +117,15 @@ def _complaint_to_response(
         for m in (c.media or [])
         if m.media_type in (MediaType.PROOF_PHOTO, MediaType.ADDITIONAL_DOC)
     ]
+    verification_images = [
+        _media_url(m)
+        for m in (c.media or [])
+        if m.media_type == MediaType.VERIFICATION_PHOTO
+    ]
 
     return ComplaintResponse(
         id=str(c.id),
+        complaint_number=c.complaint_number,
         user_id=str(c.citizen_id),
         user=user_dict,
         title=c.title,
@@ -137,9 +144,12 @@ def _complaint_to_response(
         status=c.status,
         department_id=str(c.department_id) if c.department_id else None,
         upvotes=c.vote_count,
+        comment_count=getattr(c, "comment_count", 0) or 0,
         attachments=citizen_attachments,
+        citizen_evidence=citizen_attachments,
         inspection_images=inspection_images,
         resolution_proof=resolution_images,
+        verification_proof=verification_images,
         resolution_remarks=c.resolution_remarks,
         citizen_rating=getattr(c, 'citizen_rating', None) if getattr(c, 'citizen_rating', None) is not None else (c.feedback[-1].rating if getattr(c, 'feedback', None) and len(c.feedback) > 0 else None),
         feedback_text=getattr(c, 'feedback_text', None) if getattr(c, 'feedback_text', None) else (c.feedback[-1].comment if getattr(c, 'feedback', None) and len(c.feedback) > 0 else None),
@@ -364,9 +374,10 @@ async def get_public_complaints(
     sort_by: str = Query("recent", pattern="^(recent|priority|upvotes)$"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
+    current_user: Optional[User] = Depends(get_current_user_optional),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Public complaint feed. No authentication required."""
+    """Public complaint feed. Optional auth populates has_upvoted per user."""
     repo = ComplaintRepository(session)
     offset = (page - 1) * per_page
     complaints, _ = await repo.list_complaints(
@@ -378,7 +389,22 @@ async def get_public_complaints(
         limit=per_page,
         offset=offset,
     )
-    return [serialize_public(c) for c in complaints]
+    upvoted_ids = set()
+    if current_user and complaints:
+        vote_res = await session.execute(
+            select(ComplaintVote.complaint_id).where(
+                ComplaintVote.user_id == current_user.id,
+                ComplaintVote.complaint_id.in_([c.id for c in complaints]),
+            )
+        )
+        upvoted_ids = {row[0] for row in vote_res.all()}
+
+    items = []
+    for c in complaints:
+        payload = serialize_public(c)
+        payload["has_upvoted"] = c.id in upvoted_ids
+        items.append(payload)
+    return items
 
 
 # GET /{complaint_id}
@@ -390,7 +416,15 @@ async def get_complaint(
 ):
     """Complaint detail with full timeline. Access verified by get_visible_complaint and serialized without PII leaks."""
     complaint = await get_visible_complaint(complaint_id, current_user, session, allow_public=True)
-    return await serialize_complaint(complaint, current_user, session)
+    payload = await serialize_complaint(complaint, current_user, session)
+    vote_res = await session.execute(
+        select(ComplaintVote.id).where(
+            ComplaintVote.complaint_id == complaint.id,
+            ComplaintVote.user_id == current_user.id,
+        )
+    )
+    payload["has_upvoted"] = vote_res.scalar_one_or_none() is not None
+    return payload
 
 
 # GET /{complaint_id}/history
@@ -524,7 +558,8 @@ async def upvote_complaint(
     await session.commit()
 
     if not voted:
-        return {"message": "Already upvoted", "upvotes": new_votes, "has_upvoted": True}
+        # Vote was removed (toggled off)
+        return {"message": "Vote removed", "upvotes": new_votes, "has_upvoted": False}
 
     # H-08 FIX: Only recompute priority at vote milestones if no Nodal Officer
     # has manually overridden the AI triage. When AIResult.overridden is True,
@@ -543,6 +578,154 @@ async def upvote_complaint(
         await session.commit()
 
     return {"message": "Upvoted successfully", "upvotes": new_votes, "has_upvoted": True}
+
+
+class CommentCreatePayload(BaseModel):
+    body: str = Field(..., min_length=1, max_length=1000)
+
+
+# GET /{complaint_id}/comments
+@router.get("/{complaint_id}/comments")
+async def get_complaint_comments(
+    complaint_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """List public comments for a visible complaint."""
+    complaint = await get_visible_complaint(
+        complaint_id, current_user, session, allow_public=True, lightweight=True
+    )
+
+    offset = (page - 1) * page_size
+    result = await session.execute(
+        select(ComplaintComment, User.name, User.role)
+        .join(User, ComplaintComment.user_id == User.id)
+        .where(ComplaintComment.complaint_id == complaint.id)
+        .order_by(ComplaintComment.created_at.asc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    rows = result.all()
+
+    total_res = await session.execute(
+        select(func.count(ComplaintComment.id)).where(
+            ComplaintComment.complaint_id == complaint.id
+        )
+    )
+    total = total_res.scalar_one() or 0
+
+    is_admin = bool(
+        current_user and current_user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+    )
+
+    comments = []
+    for row in rows:
+        cm = row.ComplaintComment
+        role_val = row.role.value if hasattr(row.role, "value") else str(row.role)
+        is_owner = bool(current_user and cm.user_id == current_user.id)
+        comments.append({
+            "id": str(cm.id),
+            "complaint_id": str(cm.complaint_id),
+            "user_name": row.name or "Citizen",
+            "user_role": role_val,
+            "body": cm.body,
+            "is_owner": is_owner,
+            "can_delete": is_owner or is_admin,
+            "created_at": cm.created_at.isoformat() if cm.created_at else None,
+        })
+
+    return {
+        "comments": comments,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+# POST /{complaint_id}/comments
+@router.post("/{complaint_id}/comments", status_code=201)
+async def add_complaint_comment(
+    complaint_id: str,
+    payload: CommentCreatePayload,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Add a community comment on a visible public grievance."""
+    complaint = await get_visible_complaint(
+        complaint_id, current_user, session, allow_public=True, lightweight=True
+    )
+    cleaned = payload.body.strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Comment cannot be empty")
+
+    comment = ComplaintComment(
+        id=uuid.uuid4(),
+        complaint_id=complaint.id,
+        user_id=current_user.id,
+        body=cleaned,
+    )
+    session.add(comment)
+    res = await session.execute(
+        update(Complaint)
+        .where(Complaint.id == complaint.id)
+        .values(comment_count=Complaint.comment_count + 1)
+        .returning(Complaint.comment_count)
+    )
+    new_count = res.scalar_one()
+    await session.commit()
+    await session.refresh(comment)
+
+    role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    return {
+        "id": str(comment.id),
+        "complaint_id": str(comment.complaint_id),
+        "user_name": current_user.name or "Citizen",
+        "user_role": role_val,
+        "body": comment.body,
+        "is_owner": True,
+        "can_delete": True,
+        "comment_count": new_count,
+        "created_at": comment.created_at.isoformat() if comment.created_at else None,
+    }
+
+
+# DELETE /{complaint_id}/comments/{comment_id}
+@router.delete("/{complaint_id}/comments/{comment_id}")
+async def delete_complaint_comment(
+    complaint_id: str,
+    comment_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Delete own comment (or admin moderation delete)."""
+    try:
+        cid = uuid.UUID(complaint_id)
+        cmid = uuid.UUID(comment_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Comment not found")
+
+    comment = await session.get(ComplaintComment, cmid)
+    if not comment or comment.complaint_id != cid:
+        raise HTTPException(status_code=404, detail="Comment not found")
+
+    is_admin = current_user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+    if comment.user_id != current_user.id and not is_admin:
+        raise HTTPException(status_code=403, detail="Cannot delete another user's comment")
+
+    await session.delete(comment)
+    res = await session.execute(
+        update(Complaint)
+        .where(Complaint.id == cid)
+        .values(comment_count=func.greatest(Complaint.comment_count - 1, 0))
+        .returning(Complaint.comment_count)
+    )
+    new_count = res.scalar_one_or_none() or 0
+    await session.commit()
+    return {"deleted": True, "comment_count": new_count}
+
+
 # POST /{complaint_id}/feedback
 @router.post("/{complaint_id}/feedback")
 async def submit_feedback(
@@ -830,7 +1013,7 @@ async def dpdp_export_citizen_data(
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "data_principal": {
             "id": str(current_user.id),
-            "full_name": current_user.full_name,
+            "full_name": current_user.name,
             "email": current_user.email,
             "phone": current_user.phone,
             "role": current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),

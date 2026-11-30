@@ -144,6 +144,17 @@ export const complaintsAPI = {
 
     upvote: (id) => apiRequest(`/api/complaints/${id}/upvote`, { method: 'POST' }),
 
+    getComments: (id, page = 1) => apiRequest(`/api/complaints/${id}/comments?page=${page}`),
+
+    addComment: (id, body) => apiRequest(`/api/complaints/${id}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+    }),
+
+    deleteComment: (id, commentId) => apiRequest(`/api/complaints/${id}/comments/${commentId}`, {
+        method: 'DELETE',
+    }),
+
     submitFeedback: (id, data) => apiRequest(`/api/complaints/${id}/feedback`, {
         method: 'POST',
         body: JSON.stringify(data)

@@ -114,9 +114,14 @@ class ComplaintResponse(BaseModel):
     action_taken_report: Optional[str] = None
 
     upvotes: Optional[int] = 0
+    has_upvoted: Optional[bool] = False
+    comment_count: Optional[int] = 0
     attachments: Optional[List] = None
+    citizen_evidence: Optional[List] = None
     inspection_images: Optional[List] = None
     resolution_proof: Optional[List] = None
+    verification_proof: Optional[List] = None
+    proof_records: Optional[List[Dict[str, Any]]] = None
     resolution_remarks: Optional[str] = None
     citizen_rating: Optional[int] = None
     feedback_text: Optional[str] = None

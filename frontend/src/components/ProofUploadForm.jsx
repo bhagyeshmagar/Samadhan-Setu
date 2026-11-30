@@ -15,6 +15,7 @@ import {
     Wrench,
 } from 'lucide-react';
 import { getImageUrl } from '@/lib/api';
+import GeotaggedCameraCapture from '@/components/GeotaggedCameraCapture';
 import {
     MAX_PROOF_FILES,
     validateClientImageFile,
@@ -237,6 +238,79 @@ export default function ProofUploadForm({
         ingestFiles(e.dataTransfer?.files);
     };
 
+    const handleLiveCameraCapture = (capturedItem) => {
+        if (!capturedItem?.file) return;
+        setError('');
+        if (files.length >= MAX_PROOF_FILES) {
+            setError(`Maximum of ${MAX_PROOF_FILES} proof photos already selected.`);
+            return;
+        }
+        setFiles((prev) => [...prev, capturedItem.file].slice(0, MAX_PROOF_FILES));
+        setPreviews((prev) => [
+            ...prev,
+            {
+                name: capturedItem.file.name,
+                url: capturedItem.url,
+                size: capturedItem.file.size,
+                exifGps: capturedItem.geotag
+                    ? { latitude: capturedItem.geotag.lat, longitude: capturedItem.geotag.lng }
+                    : null,
+            },
+        ].slice(0, MAX_PROOF_FILES));
+
+        if (capturedItem.geotag?.lat != null && capturedItem.geotag?.lng != null) {
+            setLatitude(Number(capturedItem.geotag.lat).toFixed(6));
+            setLongitude(Number(capturedItem.geotag.lng).toFixed(6));
+            if (capturedItem.geotag.accuracy != null) {
+                setGpsAccuracy(Math.round(capturedItem.geotag.accuracy * 10) / 10);
+            }
+            setGpsCapturedAt(capturedItem.capturedAt || new Date().toISOString());
+            setGpsSource('live_gps');
+            setGpsState('captured');
+            setGpsMessage('Live camera capture with GPS Map Camera watermark attached.');
+        }
+    };
+
+    const ensureLiveCoordinates = () =>
+        new Promise((resolve) => {
+            if (latitude && longitude && gpsState === 'captured') {
+                resolve({ lat: Number(latitude), lng: Number(longitude), accuracy: gpsAccuracy });
+                return;
+            }
+            if (typeof window === 'undefined' || !navigator.geolocation) {
+                resolve(
+                    latitude && longitude
+                        ? { lat: Number(latitude), lng: Number(longitude), accuracy: gpsAccuracy }
+                        : null
+                );
+                return;
+            }
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    const acc = Number.isFinite(pos.coords.accuracy)
+                        ? Math.round(pos.coords.accuracy * 10) / 10
+                        : null;
+                    setLatitude(lat.toFixed(6));
+                    setLongitude(lng.toFixed(6));
+                    setGpsAccuracy(acc);
+                    setGpsCapturedAt(new Date(pos.timestamp || Date.now()).toISOString());
+                    setGpsSource('live_gps');
+                    setGpsState('captured');
+                    resolve({ lat, lng, accuracy: acc });
+                },
+                () => {
+                    resolve(
+                        latitude && longitude
+                            ? { lat: Number(latitude), lng: Number(longitude), accuracy: gpsAccuracy }
+                            : null
+                    );
+                },
+                { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+            );
+        });
+
     const removeFile = (index) => {
         setPreviews((prev) => {
             const target = prev[index];
@@ -440,6 +514,19 @@ export default function ProofUploadForm({
                     <span className="text-[11px] text-(--text-muted) tabular-nums">
                         JPG, PNG, WebP · Max 5 MB each · {files.length}/{MAX_PROOF_FILES} selected
                     </span>
+                </div>
+                <div className="mb-2.5">
+                    <GeotaggedCameraCapture
+                        coordinates={
+                            latitude && longitude && Number.isFinite(Number(latitude)) && Number.isFinite(Number(longitude))
+                                ? { lat: Number(latitude), lng: Number(longitude), accuracy: gpsAccuracy }
+                                : null
+                        }
+                        onEnsureLocation={ensureLiveCoordinates}
+                        onCapture={handleLiveCameraCapture}
+                        disabled={isBusy}
+                        maxReached={files.length >= MAX_PROOF_FILES}
+                    />
                 </div>
                 <input
                     ref={fileInputRef}

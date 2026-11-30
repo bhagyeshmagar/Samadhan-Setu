@@ -1,0 +1,226 @@
+"""
+Contract tests for multi-role workflow dashboard projections & proof serializers.
+Verifies FastAPI /api/workflow/* responses stay aligned with frontend dashboards.
+"""
+from datetime import datetime, timezone
+import uuid
+from types import SimpleNamespace
+
+from app.models.orm.enums import MediaType, UserRole
+from app.services.complaint_access import _officer_has_complaint_access, _STAFF_OFFICER_ROLES, serialize_public
+from app.routers.workflow import (
+    _parse_device_metadata,
+    _serialize_proof_record,
+    build_inspector_dashboard_payload,
+    build_nodal_metrics,
+    build_team_dashboard_payload,
+)
+
+
+def test_build_inspector_dashboard_payload_surfaces_assigned_and_verification_tasks():
+    insp_id = "insp-1"
+    other_id = "insp-2"
+    officer_meta = {
+        "id": insp_id,
+        "name": "Sneha Kulkarni",
+        "employee_id": "INSP-ROADS-001",
+        "department_name": "Roads & Transport",
+    }
+    items = [
+        {"id": "c1", "status": "inspection_assigned", "assigned_inspector_id": insp_id, "verification_inspector_id": None},
+        {"id": "c2", "status": "inspection_rework", "assigned_inspector_id": insp_id, "verification_inspector_id": None},
+        {"id": "c3", "status": "verification_assigned", "assigned_inspector_id": other_id, "verification_inspector_id": insp_id},
+        {"id": "c4", "status": "verification_assigned", "assigned_inspector_id": insp_id, "verification_inspector_id": None},
+        {"id": "c5", "status": "inspection_submitted", "assigned_inspector_id": insp_id, "verification_inspector_id": None},
+    ]
+
+    payload = build_inspector_dashboard_payload(insp_id, officer_meta, items)
+
+    assert payload["inspector_id"] == insp_id
+    assert payload["officer"]["employee_id"] == "INSP-ROADS-001"
+    assert [c["id"] for c in payload["initial_inspections"]] == ["c1", "c2"]
+    assert [c["id"] for c in payload["post_verifications"]] == ["c3", "c4"]
+    assert [c["id"] for c in payload["rework_items"]] == ["c2"]
+    assert [c["id"] for c in payload["all_tasks"]] == ["c1", "c2", "c3", "c4", "c5"]
+    assert payload["metrics"] == {
+        "initial_pending": 2,
+        "post_verification_pending": 2,
+        "rework_requested": 1,
+        "completed_or_submitted": 1,
+        "total_my_tasks": 5,
+    }
+
+
+def test_build_team_dashboard_payload_partitions_work_orders():
+    team_meta = {
+        "id": "team-1",
+        "name": "Road Rapid Squad",
+        "code": "TEAM-RDS-01",
+        "daily_capacity": 6,
+    }
+    items = [
+        {"id": "t1", "status": "team_assigned"},
+        {"id": "t2", "status": "work_in_progress"},
+        {"id": "t3", "status": "redressal_rework"},
+        {"id": "t4", "status": "verification_assigned"},
+        {"id": "t5", "status": "resolved"},
+    ]
+
+    payload = build_team_dashboard_payload(team_meta, items)
+
+    assert payload["team"]["active_work_orders"] == 3
+    assert [c["id"] for c in payload["assigned_orders"]] == ["t1"]
+    assert [c["id"] for c in payload["in_progress_orders"]] == ["t2"]
+    assert [c["id"] for c in payload["rework_orders"]] == ["t3"]
+    assert [c["id"] for c in payload["submitted_orders"]] == ["t4", "t5"]
+    assert payload["metrics"] == {
+        "assigned": 1,
+        "in_progress": 1,
+        "rework_required": 1,
+        "submitted_or_resolved": 2,
+        "total_orders": 5,
+    }
+
+
+def test_build_nodal_metrics_counts_all_lifecycle_buckets():
+    items = [
+        {"status": "submitted"},
+        {"status": "inspection_assigned"},
+        {"status": "inspection_rework"},
+        {"status": "inspection_submitted"},
+        {"status": "inspection_verified"},
+        {"status": "team_assigned"},
+        {"status": "verification_submitted"},
+        {"status": "resolved"},
+    ]
+    assert build_nodal_metrics(items) == {
+        "total": 8,
+        "new_intake": 1,
+        "inspection_in_flight": 2,
+        "inspection_review": 1,
+        "ready_for_team": 1,
+        "active_field_work": 1,
+        "final_approval": 1,
+        "resolved": 1,
+    }
+
+
+def test_serialize_proof_record_extracts_stage_gps_and_url():
+    media_id = uuid.uuid4()
+    uploader_id = uuid.uuid4()
+    complaint = SimpleNamespace(
+        latitude=19.0176,
+        longitude=72.8562,
+        description="Citizen reported pothole",
+        resolution_remarks="Filled and compacted",
+    )
+    media = SimpleNamespace(
+        id=media_id,
+        media_type=MediaType.INSPECTION_PHOTO,
+        file_name="site_check.jpg",
+        s3_key="proofs/site_check.jpg",
+        latitude=19.0176,
+        longitude=72.8562,
+        device_info="Inspection Officer Field Desk | gps_source=exif_gps | accuracy=8.5m",
+        captured_at=datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc),
+        uploaded_by=uploader_id,
+    )
+
+    assert _parse_device_metadata(media.device_info) == ("exif_gps", 8.5)
+    group_key, rec = _serialize_proof_record(
+        media,
+        complaint,
+        "Sneha Kulkarni",
+        {"initial_inspection": "Depth measured 12cm"},
+    )
+    assert group_key == "inspection"
+    assert rec["stage"] == "initial_inspection"
+    assert rec["url"] == f"/api/media/{media_id}"
+    assert rec["gps_source"] == "exif_gps"
+    assert rec["gps_accuracy_m"] == 8.5
+    assert rec["distance_meters"] == 0
+    assert rec["uploaded_by_name"] == "Sneha Kulkarni"
+    assert rec["notes"] == "Depth measured 12cm"
+
+
+def test_officer_visibility_includes_workflow_roles_and_assignments():
+    dept_a = uuid.uuid4()
+    dept_b = uuid.uuid4()
+    team_id = uuid.uuid4()
+    inspector = SimpleNamespace(id=uuid.uuid4(), department_id=dept_a, team_id=None)
+    team_lead = SimpleNamespace(id=uuid.uuid4(), department_id=dept_b, team_id=team_id)
+
+    for role in (
+        UserRole.NODAL_OFFICER,
+        UserRole.INSPECTION_OFFICER,
+        UserRole.TEAM_LEAD,
+        UserRole.OFFICER,
+        UserRole.SUPERVISOR,
+    ):
+        assert role in _STAFF_OFFICER_ROLES
+
+    private_assigned = SimpleNamespace(
+        department_id=dept_b,
+        assigned_officer_id=None,
+        nodal_officer_id=None,
+        assigned_inspector_id=inspector.id,
+        verification_inspector_id=None,
+        assigned_team_id=team_id,
+    )
+    assert _officer_has_complaint_access(inspector, private_assigned) is True
+    assert _officer_has_complaint_access(team_lead, private_assigned) is True
+
+    other_dept = SimpleNamespace(
+        department_id=dept_b,
+        assigned_officer_id=None,
+        nodal_officer_id=None,
+        assigned_inspector_id=uuid.uuid4(),
+        verification_inspector_id=None,
+        assigned_team_id=uuid.uuid4(),
+    )
+    assert _officer_has_complaint_access(inspector, other_dept) is False
+
+
+def test_serialize_public_includes_comment_count_and_all_media_stages():
+    media_cit = SimpleNamespace(id=uuid.uuid4(), media_type=MediaType.PROOF_PHOTO)
+    media_insp = SimpleNamespace(id=uuid.uuid4(), media_type=MediaType.INSPECTION_PHOTO)
+    media_res = SimpleNamespace(id=uuid.uuid4(), media_type=MediaType.RESOLUTION_PHOTO)
+    media_ver = SimpleNamespace(id=uuid.uuid4(), media_type=MediaType.VERIFICATION_PHOTO)
+    complaint = SimpleNamespace(
+        id=uuid.uuid4(),
+        complaint_number="SS-2026-999999",
+        title="Broken pipe",
+        category="Water Supply",
+        sub_category="Pipe Leak",
+        description="Water leaking continuously",
+        ward="Ward 12",
+        city="Mumbai",
+        latitude=19.0178,
+        longitude=72.8478,
+        priority=SimpleNamespace(value="high"),
+        status=SimpleNamespace(value="resolved"),
+        department_id=uuid.uuid4(),
+        department=SimpleNamespace(name="Water Supply"),
+        vote_count=7,
+        comment_count=3,
+        media=[media_cit, media_insp, media_res, media_ver],
+        resolution_remarks="Pipe sealed",
+        action_taken_report="Replaced valve",
+        satisfaction_status=None,
+        appeal_level=0,
+        created_at=datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc),
+        updated_at=None,
+        resolved_at=None,
+        sla_deadline=None,
+        is_public=True,
+    )
+
+    out = serialize_public(complaint)
+    assert out["upvotes"] == 7
+    assert out["has_upvoted"] is False
+    assert out["comment_count"] == 3
+    assert out["citizen_evidence"] == [f"/api/media/{media_cit.id}"]
+    assert out["inspection_images"] == [f"/api/media/{media_insp.id}"]
+    assert out["resolution_proof"] == [f"/api/media/{media_res.id}"]
+    assert out["verification_proof"] == [f"/api/media/{media_ver.id}"]

@@ -374,11 +374,12 @@ fun GeotaggedCameraCaptureSection(
                 val locked = (locState as? LocationState.Locked)
                     ?: locationViewModel.awaitQuickFix(context, timeoutMs = 4500L)
                 val stamped = ImageGeotagHelper.processAndStampPhoto(
-                    context    = context,
-                    sourceFile = raw,
-                    lat        = locked?.lat,
-                    lng        = locked?.lng,
-                    accuracyM  = locked?.accuracyM,
+                    context     = context,
+                    sourceFile  = raw,
+                    lat         = locked?.lat,
+                    lng         = locked?.lng,
+                    accuracyM   = locked?.accuracyM,
+                    addressHint = locked?.addressHint,
                 )
                 if (stamped != null) onPhotoAdded(stamped)
                 processing = false

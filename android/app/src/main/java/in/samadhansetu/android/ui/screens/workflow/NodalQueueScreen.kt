@@ -1,5 +1,7 @@
 package `in`.samadhansetu.android.ui.screens.workflow
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -13,8 +15,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import `in`.samadhansetu.android.data.api.RetrofitClient
 import `in`.samadhansetu.android.data.model.*
@@ -176,6 +182,48 @@ fun WorkflowComplaintCard(
             wc.reworkReason?.takeIf { it.isNotBlank() }?.let { reason ->
                 Text(reason, style = MaterialTheme.typography.bodySmall, color = c.error)
             }
+            val cardProofs = buildList {
+                wc.proofs.citizen.forEach { add("Citizen" to it) }
+                wc.proofs.inspection.forEach { add("Inspection" to it) }
+                wc.proofs.resolution.forEach { add("Resolution" to it) }
+                wc.proofs.verification.forEach { add("Verify" to it) }
+            }
+            if (cardProofs.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    items(cardProofs) { (stageLabel, p) ->
+                        Box(
+                            modifier = Modifier
+                                .size(width = 92.dp, height = 74.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.bgSection)
+                                .clickable(onClick = onOpen),
+                        ) {
+                            AsyncImage(
+                                model              = RetrofitClient.authenticatedMediaUrl(p.url ?: "/api/media/${p.id}"),
+                                contentDescription = p.fileName ?: stageLabel,
+                                contentScale       = ContentScale.Crop,
+                                modifier           = Modifier.fillMaxSize(),
+                            )
+                            Surface(
+                                color    = Color.Black.copy(alpha = 0.72f),
+                                shape    = RoundedCornerShape(bottomEnd = 6.dp),
+                                modifier = Modifier.align(Alignment.TopStart),
+                            ) {
+                                Text(
+                                    text       = stageLabel,
+                                    color      = Color.White,
+                                    fontSize   = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier   = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (actionLabel != null && onAction != null) {
                 Button(
                     onClick  = onAction,
@@ -294,6 +342,31 @@ fun WorkflowComplaintDetailDialog(
     val c = LocalSamadhanColors.current
     val s = LocalStrings.current
     val allProofs = wc.proofs.citizen + wc.proofs.inspection + wc.proofs.resolution + wc.proofs.verification
+    var zoomedUrl by remember { mutableStateOf<String?>(null) }
+
+    zoomedUrl?.let { targetUrl ->
+        Dialog(onDismissRequest = { zoomedUrl = null }) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.Black,
+            ) {
+                Column(modifier = Modifier.padding(8.dp)) {
+                    AsyncImage(
+                        model              = targetUrl,
+                        contentDescription = s.evidencePhotos,
+                        contentScale       = ContentScale.Fit,
+                        modifier           = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 240.dp, max = 460.dp),
+                    )
+                    TextButton(
+                        onClick  = { zoomedUrl = null },
+                        modifier = Modifier.align(Alignment.End),
+                    ) { Text("Close", color = Color.White) }
+                }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -333,11 +406,15 @@ fun WorkflowComplaintDetailDialog(
                     Text(s.evidencePhotos, style = MaterialTheme.typography.labelSmall, color = c.textPrimary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(allProofs) { p ->
+                            val mediaUrl = RetrofitClient.authenticatedMediaUrl(p.url ?: "/api/media/${p.id}")
                             AsyncImage(
-                                model              = RetrofitClient.authenticatedMediaUrl("/api/media/${p.id}"),
+                                model              = mediaUrl,
                                 contentDescription = p.fileName,
                                 contentScale       = ContentScale.Crop,
-                                modifier           = Modifier.size(100.dp, 80.dp).clip(RoundedCornerShape(6.dp)),
+                                modifier           = Modifier
+                                    .size(104.dp, 82.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { zoomedUrl = mediaUrl },
                             )
                         }
                     }

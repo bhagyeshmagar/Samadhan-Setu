@@ -18,6 +18,32 @@ from app.models.orm import Complaint, User, UserRole, Officer, MediaType
 from app.repositories.user_repo import UserRepository
 
 
+_STAFF_OFFICER_ROLES = (
+    UserRole.OFFICER,
+    UserRole.NODAL_OFFICER,
+    UserRole.INSPECTION_OFFICER,
+    UserRole.TEAM_LEAD,
+    UserRole.SUPERVISOR,
+)
+
+
+def _officer_has_complaint_access(officer: Optional[Officer], c: Complaint) -> bool:
+    if not officer:
+        return False
+    if officer.department_id and officer.department_id == c.department_id:
+        return True
+    if officer.id in (
+        c.assigned_officer_id,
+        c.nodal_officer_id,
+        c.assigned_inspector_id,
+        c.verification_inspector_id,
+    ):
+        return True
+    if officer.team_id and c.assigned_team_id == officer.team_id:
+        return True
+    return False
+
+
 async def get_visible_complaint(
     complaint_id: str | uuid.UUID,
     user: Optional[User],
@@ -61,12 +87,12 @@ async def get_visible_complaint(
         return c
 
     # 2. Officers / Supervisors have visibility over their department or assigned complaints
-    if user and user.role in (UserRole.OFFICER, UserRole.SUPERVISOR):
+    if user and user.role in _STAFF_OFFICER_ROLES:
         user_repo = UserRepository(session)
         officer = await user_repo.get_active_officer(user.id)
-        if officer and (officer.department_id == c.department_id or c.assigned_officer_id == officer.id):
+        if _officer_has_complaint_access(officer, c):
             return c
-        # If not matching their department, they can only view if it's public
+        # If not matching their department or assignments, they can only view if it's public
         if allow_public and c.is_public:
             return c
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found")
@@ -133,6 +159,11 @@ def serialize_public(c: Complaint) -> Dict[str, Any]:
         for m in (c.media or [])
         if m.media_type == MediaType.RESOLUTION_PHOTO
     ]
+    verification_proof = [
+        _format_media_url(m)
+        for m in (c.media or [])
+        if m.media_type == MediaType.VERIFICATION_PHOTO
+    ]
 
     if c.ward:
         ward_text = c.ward if c.ward.strip().lower().startswith("ward") else f"Ward {c.ward.strip()}"
@@ -156,10 +187,13 @@ def serialize_public(c: Complaint) -> Dict[str, Any]:
         "department_id": str(c.department_id) if c.department_id else None,
         "department_name": c.department.name if c.department else None,
         "upvotes": c.vote_count or 0,
+        "has_upvoted": False,
+        "comment_count": getattr(c, "comment_count", 0) or 0,
         "attachments": citizen_evidence,
         "citizen_evidence": citizen_evidence,
         "inspection_images": inspection_images,
         "resolution_proof": resolution_proof,
+        "verification_proof": verification_proof,
         "resolution_remarks": c.resolution_remarks,
         "action_taken_report": c.action_taken_report,
         "satisfaction_status": c.satisfaction_status,
@@ -285,10 +319,10 @@ async def serialize_complaint(c: Complaint, user: Optional[User], session: Async
     if user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN):
         return serialize_staff(c)
 
-    if user.role in (UserRole.OFFICER, UserRole.SUPERVISOR):
+    if user.role in _STAFF_OFFICER_ROLES:
         user_repo = UserRepository(session)
         officer = await user_repo.get_active_officer(user.id)
-        if officer and (officer.department_id == c.department_id or c.assigned_officer_id == officer.id):
+        if _officer_has_complaint_access(officer, c):
             return serialize_staff(c)
         return serialize_public(c)
 

@@ -5,13 +5,13 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
-import { departmentAPI } from '@/lib/api';
+import { departmentAPI, getImageUrl } from '@/lib/api';
 import Badge from '@/components/Badge';
 import DeadlineTimer from '@/components/DeadlineTimer';
 import AppellateAdjudicationModal from '@/components/AppellateAdjudicationModal';
 import {
     Scale, CheckCircle2, AlertTriangle, RefreshCw, Loader2,
-    ChevronRight, FileText, User
+    ChevronRight, FileText, User, ZoomIn, X
 } from 'lucide-react';
 
 export default function SupervisorAppellateConsole() {
@@ -23,6 +23,7 @@ export default function SupervisorAppellateConsole() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [selectedComplaint, setSelectedComplaint] = useState(null);
+    const [zoomedImg, setZoomedImg] = useState(null);
     const [filterLevel, setFilterLevel] = useState('all');
 
     useEffect(() => {
@@ -232,6 +233,40 @@ export default function SupervisorAppellateConsole() {
                                             <span className="italic">&ldquo;{complaint.appeal_remarks}&rdquo;</span>
                                         </div>
                                     )}
+
+                                    {/* Evidence Thumbnails */}
+                                    {(() => {
+                                        const imgs = [
+                                            ...(complaint.citizen_evidence || []),
+                                            ...(complaint.inspection_images || []),
+                                            ...(complaint.resolution_proof || complaint.proof_images || []),
+                                            ...(complaint.verification_proof || []),
+                                        ].filter(Boolean);
+                                        if (imgs.length === 0) return null;
+                                        return (
+                                            <div className="flex flex-wrap gap-2 pt-1">
+                                                {imgs.slice(0, 5).map((imgUrl, idx) => (
+                                                    <button
+                                                        key={idx}
+                                                        type="button"
+                                                        onClick={() => setZoomedImg(imgUrl)}
+                                                        className="relative w-16 h-14 rounded border overflow-hidden group cursor-pointer"
+                                                        style={{ borderColor: 'var(--border)' }}
+                                                    >
+                                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                        <img
+                                                            src={getImageUrl(imgUrl)}
+                                                            alt={`Appeal evidence ${idx + 1}`}
+                                                            className="w-full h-full object-cover"
+                                                        />
+                                                        <span className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-black/70 text-white opacity-80 group-hover:opacity-100">
+                                                            <ZoomIn size={9} />
+                                                        </span>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
 
                                 <div className="flex flex-col justify-between items-end gap-3 pt-2 md:pt-0 border-t md:border-t-0"
@@ -276,6 +311,31 @@ export default function SupervisorAppellateConsole() {
                 complaint={selectedComplaint}
                 onSuccess={fetchAppeals}
             />
+
+            {zoomedImg && (
+                <div
+                    className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-6"
+                    onClick={() => setZoomedImg(null)}
+                >
+                    <div className="max-w-3xl w-full space-y-2" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex justify-end">
+                            <button
+                                type="button"
+                                onClick={() => setZoomedImg(null)}
+                                className="p-1.5 rounded bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                            src={getImageUrl(zoomedImg)}
+                            alt="Full-size evidence"
+                            className="w-full max-h-[78vh] object-contain rounded-lg border border-white/20 bg-black"
+                        />
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

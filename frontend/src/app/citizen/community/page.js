@@ -5,12 +5,32 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
-import { complaintsAPI } from '@/lib/api';
+import { complaintsAPI, getImageUrl } from '@/lib/api';
 import Badge from '@/components/Badge';
 import {
-    MapPin, ThumbsUp, AlertTriangle, Loader2, RefreshCw,
-    Activity, MessageSquare, ChevronRight, ShieldCheck
+    MapPin, Heart, AlertTriangle, Loader2, RefreshCw,
+    Activity, MessageSquare, ChevronRight, ShieldCheck,
+    ZoomIn, X, Send, Trash2
 } from 'lucide-react';
+
+function extractPublicProofItems(complaint) {
+    const items = [];
+    const seen = new Set();
+    const pushList = (list, label, badgeColor) => {
+        (list || []).forEach((raw) => {
+            const u = typeof raw === 'string' ? raw : raw?.url;
+            if (!u || seen.has(u)) return;
+            seen.add(u);
+            items.push({ url: u, label, badgeColor });
+        });
+    };
+
+    pushList(complaint.citizen_evidence || complaint.attachments, 'Reported', '#1e3a8a');
+    pushList(complaint.inspection_images, 'Inspection', '#d97706');
+    pushList(complaint.resolution_proof, 'Resolved', '#138808');
+    pushList(complaint.verification_proof, 'Verified', '#0f766e');
+    return items;
+}
 
 export default function CommunityFeed() {
     const { user } = useAuth();
@@ -19,9 +39,19 @@ export default function CommunityFeed() {
     const [complaints, setComplaints] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
+    const [actionBanner, setActionBanner] = useState('');
     const [sortBy, setSortBy] = useState('recent');
     const [category, setCategory] = useState('');
     const [upvoting, setUpvoting] = useState(null);
+    const [zoomedItem, setZoomedItem] = useState(null);
+
+    // Comments state
+    const [openCommentsId, setOpenCommentsId] = useState(null);
+    const [commentsById, setCommentsById] = useState({});
+    const [commentsLoadingId, setCommentsLoadingId] = useState(null);
+    const [commentDrafts, setCommentDrafts] = useState({});
+    const [submittingCommentId, setSubmittingCommentId] = useState(null);
+    const [deletingCommentId, setDeletingCommentId] = useState(null);
 
     const categories = [
         'All', 'Roads & Transport', 'Water Supply', 'Electricity',
@@ -62,19 +92,112 @@ export default function CommunityFeed() {
             return;
         }
 
+        setActionBanner('');
         setUpvoting(id);
         try {
             const res = await complaintsAPI.upvote(id);
             setComplaints(prev => prev.map(c =>
-                c.id === id ? { ...c, upvotes: res?.upvotes !== undefined ? res.upvotes : (c.upvotes || 0) + 1, has_upvoted: true } : c
+                c.id === id
+                    ? {
+                        ...c,
+                        upvotes: res?.upvotes !== undefined ? res.upvotes : (c.upvotes || 0),
+                        has_upvoted: res?.has_upvoted !== undefined ? res.has_upvoted : !c.has_upvoted,
+                    }
+                    : c
             ));
         } catch (err) {
             console.error('Upvote failed:', err);
             if (err.message?.includes('credentials')) {
                 router.push('/login');
+            } else if (err.message) {
+                setActionBanner(err.message);
+                setTimeout(() => setActionBanner(''), 4000);
             }
         } finally {
             setUpvoting(null);
+        }
+    };
+
+    const handleToggleComments = async (complaintId) => {
+        if (openCommentsId === complaintId) {
+            setOpenCommentsId(null);
+            return;
+        }
+        setOpenCommentsId(complaintId);
+        if (!commentsById[complaintId]) {
+            setCommentsLoadingId(complaintId);
+            try {
+                const res = await complaintsAPI.getComments(complaintId);
+                setCommentsById(prev => ({ ...prev, [complaintId]: res?.comments || [] }));
+            } catch (err) {
+                setActionBanner(err.message || 'Failed to load comments');
+            } finally {
+                setCommentsLoadingId(null);
+            }
+        }
+    };
+
+    const handleAddComment = async (complaintId) => {
+        if (!user) {
+            router.push('/login');
+            return;
+        }
+        const text = (commentDrafts[complaintId] || '').trim();
+        if (!text) return;
+
+        setActionBanner('');
+        setSubmittingCommentId(complaintId);
+        try {
+            const created = await complaintsAPI.addComment(complaintId, text);
+            setCommentsById(prev => ({
+                ...prev,
+                [complaintId]: [...(prev[complaintId] || []), created],
+            }));
+            setCommentDrafts(prev => ({ ...prev, [complaintId]: '' }));
+            setComplaints(prev => prev.map(c =>
+                c.id === complaintId
+                    ? {
+                        ...c,
+                        comment_count: created?.comment_count !== undefined
+                            ? created.comment_count
+                            : (c.comment_count || 0) + 1,
+                    }
+                    : c
+            ));
+        } catch (err) {
+            if (err.message?.includes('credentials')) {
+                router.push('/login');
+            } else {
+                setActionBanner(err.message || 'Could not post comment');
+            }
+        } finally {
+            setSubmittingCommentId(null);
+        }
+    };
+
+    const handleDeleteComment = async (complaintId, commentId) => {
+        setActionBanner('');
+        setDeletingCommentId(commentId);
+        try {
+            const res = await complaintsAPI.deleteComment(complaintId, commentId);
+            setCommentsById(prev => ({
+                ...prev,
+                [complaintId]: (prev[complaintId] || []).filter(cm => cm.id !== commentId),
+            }));
+            setComplaints(prev => prev.map(c =>
+                c.id === complaintId
+                    ? {
+                        ...c,
+                        comment_count: res?.comment_count !== undefined
+                            ? res.comment_count
+                            : Math.max((c.comment_count || 1) - 1, 0),
+                    }
+                    : c
+            ));
+        } catch (err) {
+            setActionBanner(err.message || 'Could not delete comment');
+        } finally {
+            setDeletingCommentId(null);
         }
     };
 
@@ -201,6 +324,18 @@ export default function CommunityFeed() {
                         </div>
                     </div>
 
+                    {actionBanner && (
+                        <div className="gov-alert warning mb-4 text-xs flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <AlertTriangle size={14} />
+                                <span>{actionBanner}</span>
+                            </div>
+                            <button onClick={() => setActionBanner('')} className="cursor-pointer p-0.5">
+                                <X size={13} />
+                            </button>
+                        </div>
+                    )}
+
                     {/* Error Notice */}
                     {error && (
                         <div className="gov-alert error mb-6">
@@ -225,85 +360,284 @@ export default function CommunityFeed() {
                     ) : complaints.length > 0 ? (
                         /* Complaints Feed List */
                         <div className="space-y-4">
-                            {complaints.map((complaint) => (
-                                <div key={complaint.id} className="gov-card p-5 transition-colors">
-                                    <div className="flex flex-col sm:flex-row gap-5">
+                            {complaints.map((complaint) => {
+                                const proofItems = extractPublicProofItems(complaint);
+                                const isCommentsOpen = openCommentsId === complaint.id;
+                                const postComments = commentsById[complaint.id] || [];
+                                const isLiked = Boolean(complaint.has_upvoted);
 
-                                        {/* Upvote Component */}
-                                        <div className="flex sm:flex-col items-center justify-center gap-2 sm:w-20 flex-shrink-0 border-b sm:border-b-0 sm:border-r pb-3 sm:pb-0 sm:pr-4"
-                                            style={{ borderColor: 'var(--border)' }}>
-                                            <button
-                                                onClick={() => handleUpvote(complaint.id)}
-                                                disabled={upvoting === complaint.id}
-                                                title={t('upvote_title')}
-                                                className="p-2.5 rounded-lg border transition-all flex items-center justify-center cursor-pointer"
-                                                style={{
-                                                    background: upvoting === complaint.id || complaint.has_upvoted ? 'var(--navy-light)' : 'var(--bg-section)',
-                                                    borderColor: upvoting === complaint.id || complaint.has_upvoted ? 'var(--navy)' : 'var(--border-mid)',
-                                                    color: upvoting === complaint.id || complaint.has_upvoted ? 'var(--text-navy)' : 'var(--text-secondary)',
-                                                }}
-                                            >
-                                                {upvoting === complaint.id ? (
-                                                    <Loader2 className="animate-spin" size={18} />
-                                                ) : (
-                                                    <ThumbsUp size={18} />
-                                                )}
-                                            </button>
-                                            <div className="text-center">
-                                                <div className="text-lg font-bold tabular-nums leading-none" style={{ color: 'var(--text-primary)' }}>
-                                                    {complaint.upvotes || 0}
-                                                </div>
-                                                <div className="text-[9px] uppercase tracking-wider font-semibold mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                                    {t('upvotes')}
-                                                </div>
-                                            </div>
-                                        </div>
+                                return (
+                                    <div key={complaint.id} className="gov-card p-5 transition-colors">
+                                        <div className="flex flex-col sm:flex-row gap-5">
 
-                                        {/* Details */}
-                                        <div className="flex-1 min-w-0">
-                                            <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
-                                                <div className="flex items-center gap-2 flex-wrap">
-                                                    <span className="badge badge-normal font-semibold">
-                                                        {tCategory(complaint.category || 'General')}
-                                                    </span>
-                                                    {['critical', 'high'].includes((complaint.priority || '').toLowerCase()) && (
-                                                        <span className="badge badge-critical flex items-center gap-1">
-                                                            <AlertTriangle size={12} /> {t('critical_priority')}
-                                                        </span>
+                                            {/* Like / Upvote Toggle Component */}
+                                            <div className="flex sm:flex-col items-center justify-center gap-2 sm:w-20 flex-shrink-0 border-b sm:border-b-0 sm:border-r pb-3 sm:pb-0 sm:pr-4"
+                                                style={{ borderColor: 'var(--border)' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleUpvote(complaint.id)}
+                                                    disabled={upvoting === complaint.id}
+                                                    title={isLiked ? 'Click to remove like' : t('upvote_title')}
+                                                    aria-pressed={isLiked}
+                                                    className="p-2.5 rounded-lg border transition-all flex items-center justify-center cursor-pointer"
+                                                    style={{
+                                                        background: isLiked ? 'rgba(220, 38, 38, 0.12)' : 'var(--bg-section)',
+                                                        borderColor: isLiked ? '#dc2626' : 'var(--border-mid)',
+                                                        color: isLiked ? '#dc2626' : 'var(--text-secondary)',
+                                                    }}
+                                                >
+                                                    {upvoting === complaint.id ? (
+                                                        <Loader2 className="animate-spin" size={18} />
+                                                    ) : (
+                                                        <Heart
+                                                            size={18}
+                                                            fill={isLiked ? 'currentColor' : 'none'}
+                                                        />
                                                     )}
-                                                </div>
-                                                <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--text-muted)' }}>
-                                                    <span>
-                                                        {complaint.created_at
-                                                            ? new Date(complaint.created_at).toLocaleDateString(locale, { day: '2-digit', month: 'short', year: 'numeric' })
-                                                            : '—'}
-                                                    </span>
-                                                    <Badge status={complaint.status} />
+                                                </button>
+                                                <div className="text-center">
+                                                    <div className="text-lg font-bold tabular-nums leading-none" style={{ color: 'var(--text-primary)' }}>
+                                                        {complaint.upvotes || 0}
+                                                    </div>
+                                                    <div className="text-[9px] uppercase tracking-wider font-semibold mt-0.5"
+                                                        style={{ color: isLiked ? '#dc2626' : 'var(--text-muted)' }}>
+                                                        {isLiked ? 'Liked' : t('upvotes')}
+                                                    </div>
                                                 </div>
                                             </div>
 
-                                            <h3 className="text-base font-bold mb-1 leading-snug" style={{ color: 'var(--navy)' }}>
-                                                {complaint.title || complaint.description?.substring(0, 80) || t('lodge_grievance')}
-                                            </h3>
-
-                                            <p className="text-sm leading-relaxed mb-4" style={{ color: 'var(--text-secondary)' }}>
-                                                {complaint.description}
-                                            </p>
-
-                                            <div className="flex items-center justify-between text-xs pt-3 border-t"
-                                                style={{ color: 'var(--text-muted)', borderColor: 'var(--border)' }}>
-                                                <div className="flex items-center gap-1.5 truncate max-w-md">
-                                                    <MapPin size={14} className="flex-shrink-0" style={{ color: 'var(--navy)' }} />
-                                                    <span className="truncate">{complaint.location || '—'}</span>
+                                            {/* Details */}
+                                            <div className="flex-1 min-w-0">
+                                                <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        <span className="badge badge-normal font-semibold">
+                                                            {tCategory(complaint.category || 'General')}
+                                                        </span>
+                                                        {['critical', 'high'].includes((complaint.priority || '').toLowerCase()) && (
+                                                            <span className="badge badge-critical flex items-center gap-1">
+                                                                <AlertTriangle size={12} /> {t('critical_priority')}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                                        <span>
+                                                            {complaint.created_at
+                                                                ? new Date(complaint.created_at).toLocaleDateString(locale, { day: '2-digit', month: 'short', year: 'numeric' })
+                                                                : '—'}
+                                                        </span>
+                                                        <Badge status={complaint.status} />
+                                                    </div>
                                                 </div>
-                                                <span className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                                    ID: #{complaint.id?.substring(0, 8)}
-                                                </span>
+
+                                                <h3 className="text-base font-bold mb-1 leading-snug" style={{ color: 'var(--navy)' }}>
+                                                    {complaint.title || complaint.description?.substring(0, 80) || t('lodge_grievance')}
+                                                </h3>
+
+                                                <p className="text-sm leading-relaxed mb-3" style={{ color: 'var(--text-secondary)' }}>
+                                                    {complaint.description}
+                                                </p>
+
+                                                {/* Proof Image Gallery */}
+                                                {proofItems.length > 0 && (
+                                                    <div className="mb-3 flex gap-2.5 flex-wrap">
+                                                        {proofItems.slice(0, 4).map((item, idx) => (
+                                                            <button
+                                                                key={`${item.url}-${idx}`}
+                                                                type="button"
+                                                                onClick={() => setZoomedItem({ complaint, item })}
+                                                                className="relative w-28 h-24 rounded-lg border overflow-hidden group cursor-pointer shrink-0"
+                                                                style={{ borderColor: 'var(--border-mid)', background: 'var(--bg-section)' }}
+                                                            >
+                                                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                                <img
+                                                                    src={getImageUrl(item.url)}
+                                                                    alt={`${item.label} proof ${idx + 1}`}
+                                                                    referrerPolicy="no-referrer"
+                                                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                                                />
+                                                                <span
+                                                                    className="absolute top-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider text-white"
+                                                                    style={{ background: item.badgeColor }}
+                                                                >
+                                                                    {item.label}
+                                                                </span>
+                                                                <span className="absolute bottom-1 right-1 p-0.5 rounded bg-black/70 text-white opacity-80 group-hover:opacity-100">
+                                                                    <ZoomIn size={11} />
+                                                                </span>
+                                                            </button>
+                                                        ))}
+                                                        {proofItems.length > 4 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setZoomedItem({ complaint, item: proofItems[4] })}
+                                                                className="w-24 h-24 rounded-lg border flex items-center justify-center text-xs font-bold cursor-pointer"
+                                                                style={{ background: 'var(--bg-section)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                                                            >
+                                                                +{proofItems.length - 4} more
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
+
+                                                {/* Metadata & Comment Toggle Bar */}
+                                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-3 border-t"
+                                                    style={{ color: 'var(--text-muted)', borderColor: 'var(--border)' }}>
+                                                    <div className="flex items-center gap-1.5 truncate max-w-md">
+                                                        <MapPin size={14} className="flex-shrink-0" style={{ color: 'var(--navy)' }} />
+                                                        <span className="truncate">{complaint.location || '—'}</span>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-4">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleToggleComments(complaint.id)}
+                                                            className="flex items-center gap-1.5 font-semibold cursor-pointer hover:underline"
+                                                            style={{ color: isCommentsOpen ? 'var(--navy)' : 'var(--text-secondary)' }}
+                                                        >
+                                                            <MessageSquare size={14} />
+                                                            <span>{complaint.comment_count || 0} Comments</span>
+                                                        </button>
+
+                                                        <span className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                                            #{complaint.complaint_number || complaint.id?.substring(0, 8)}
+                                                        </span>
+                                                    </div>
+                                                </div>
+
+                                                {/* Collapsible Comments Section */}
+                                                {isCommentsOpen && (
+                                                    <div
+                                                        className="mt-3 pt-3 border-t space-y-3"
+                                                        style={{ borderColor: 'var(--border)' }}
+                                                    >
+                                                        {commentsLoadingId === complaint.id ? (
+                                                            <div className="flex items-center gap-2 text-xs py-2" style={{ color: 'var(--text-muted)' }}>
+                                                                <Loader2 size={14} className="animate-spin" />
+                                                                <span>Loading comments…</span>
+                                                            </div>
+                                                        ) : (
+                                                            <>
+                                                                {postComments.length === 0 ? (
+                                                                    <p className="text-xs italic" style={{ color: 'var(--text-muted)' }}>
+                                                                        No comments yet. Be the first to share an update or feedback.
+                                                                    </p>
+                                                                ) : (
+                                                                    <div className="space-y-2.5">
+                                                                        {postComments.map((cm) => (
+                                                                            <div key={cm.id} className="flex gap-2.5 items-start">
+                                                                                <div
+                                                                                    className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                                                                                    style={{ background: 'var(--navy)', color: 'white' }}
+                                                                                >
+                                                                                    {(cm.user_name || 'C')[0].toUpperCase()}
+                                                                                </div>
+                                                                                <div
+                                                                                    className="flex-1 min-w-0 p-2.5 rounded-lg border"
+                                                                                    style={{ background: 'var(--bg-section)', borderColor: 'var(--border)' }}
+                                                                                >
+                                                                                    <div className="flex items-center justify-between gap-2">
+                                                                                        <div className="flex items-center gap-1.5 min-w-0">
+                                                                                            <span className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                                                                                                {cm.user_name}
+                                                                                            </span>
+                                                                                            {cm.user_role && cm.user_role !== 'citizen' && (
+                                                                                                <span
+                                                                                                    className="text-[9px] uppercase font-bold px-1.5 py-0.2 rounded"
+                                                                                                    style={{ background: 'var(--navy-light)', color: 'var(--navy)' }}
+                                                                                                >
+                                                                                                    {cm.user_role.replace(/_/g, ' ')}
+                                                                                                </span>
+                                                                                            )}
+                                                                                        </div>
+                                                                                        <div className="flex items-center gap-2 shrink-0">
+                                                                                            <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                                                                                {cm.created_at
+                                                                                                    ? new Date(cm.created_at).toLocaleString(locale, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+                                                                                                    : ''}
+                                                                                            </span>
+                                                                                            {cm.can_delete && (
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    onClick={() => handleDeleteComment(complaint.id, cm.id)}
+                                                                                                    disabled={deletingCommentId === cm.id}
+                                                                                                    className="text-[11px] inline-flex items-center gap-1 cursor-pointer hover:text-red-600"
+                                                                                                    style={{ color: 'var(--text-muted)' }}
+                                                                                                    title="Delete comment"
+                                                                                                >
+                                                                                                    <Trash2 size={12} />
+                                                                                                </button>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    </div>
+                                                                                    <p className="text-xs mt-1 leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+                                                                                        {cm.body}
+                                                                                    </p>
+                                                                                </div>
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+
+                                                                {user ? (
+                                                                    <div className="flex gap-2 items-center pt-1">
+                                                                        <div
+                                                                            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                                                                            style={{ background: 'var(--saffron)', color: 'white' }}
+                                                                        >
+                                                                            {(user.name || user.email || 'Y')[0].toUpperCase()}
+                                                                        </div>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={commentDrafts[complaint.id] || ''}
+                                                                            onChange={(e) =>
+                                                                                setCommentDrafts(prev => ({ ...prev, [complaint.id]: e.target.value }))
+                                                                            }
+                                                                            onKeyDown={(e) => {
+                                                                                if (e.key === 'Enter' && !e.shiftKey) {
+                                                                                    e.preventDefault();
+                                                                                    handleAddComment(complaint.id);
+                                                                                }
+                                                                            }}
+                                                                            placeholder="Write a comment or community update..."
+                                                                            className="gov-input text-xs flex-1 py-2 px-3 rounded-lg"
+                                                                            maxLength={1000}
+                                                                        />
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleAddComment(complaint.id)}
+                                                                            disabled={!commentDrafts[complaint.id]?.trim() || submittingCommentId === complaint.id}
+                                                                            className="btn-gov-primary text-xs px-3 py-2 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                                                        >
+                                                                            {submittingCommentId === complaint.id ? (
+                                                                                <Loader2 size={13} className="animate-spin" />
+                                                                            ) : (
+                                                                                <Send size={13} />
+                                                                            )}
+                                                                            <span>Post</span>
+                                                                        </button>
+                                                                    </div>
+                                                                ) : (
+                                                                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => router.push('/login')}
+                                                                            className="underline cursor-pointer font-semibold"
+                                                                            style={{ color: 'var(--navy)' }}
+                                                                        >
+                                                                            Sign in
+                                                                        </button>{' '}
+                                                                        to join the discussion.
+                                                                    </p>
+                                                                )}
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                )}
                                             </div>
                                         </div>
                                     </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     ) : (
                         /* Empty State */
@@ -384,6 +718,37 @@ export default function CommunityFeed() {
                     </div>
                 </div>
             </div>
+
+            {/* Proof Image Lightbox Modal */}
+            {zoomedItem && (
+                <div
+                    className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-6"
+                    onClick={() => setZoomedItem(null)}
+                >
+                    <div className="max-w-3xl w-full space-y-2.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-between text-white text-xs">
+                            <span className="font-semibold">
+                                {zoomedItem.item.label} Proof · {zoomedItem.complaint.title}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setZoomedItem(null)}
+                                className="p-1.5 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
+                                aria-label="Close image preview"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                            src={getImageUrl(zoomedItem.item.url)}
+                            alt={`${zoomedItem.item.label} proof`}
+                            referrerPolicy="no-referrer"
+                            className="w-full max-h-[78vh] object-contain rounded-lg border border-white/20 bg-black"
+                        />
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

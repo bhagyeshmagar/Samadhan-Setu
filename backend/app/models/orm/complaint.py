@@ -73,6 +73,7 @@ class Complaint(Base):
     urgency_score: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     sentiment_score: Mapped[float] = mapped_column(Float, default=0.0, server_default="0.0")
     vote_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    comment_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     # Distinct AI vs Human Priority (H-08 / H-09 FIX)
     ai_priority: Mapped[Optional[ComplaintPriority]] = mapped_column(
@@ -205,6 +206,9 @@ class Complaint(Base):
     )
     sla_events: Mapped[List["SLAEvent"]] = relationship(
         "SLAEvent", back_populates="complaint", cascade="all, delete-orphan", order_by="desc(SLAEvent.created_at)"
+    )
+    comments: Mapped[List["ComplaintComment"]] = relationship(
+        "ComplaintComment", back_populates="complaint", cascade="all, delete-orphan", order_by="ComplaintComment.created_at.asc()"
     )
 
 
@@ -398,5 +402,35 @@ class SLAEvent(Base):
     )
 
     complaint: Mapped["Complaint"] = relationship("Complaint", back_populates="sla_events")
+
+
+class ComplaintComment(Base):
+    __tablename__ = "complaint_comments"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    complaint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("complaints.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    complaint: Mapped["Complaint"] = relationship("Complaint", back_populates="comments")
+    user: Mapped["User"] = relationship("User", back_populates="comments")
 
 

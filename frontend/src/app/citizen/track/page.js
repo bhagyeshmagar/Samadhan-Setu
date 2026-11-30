@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
-import { complaintsAPI, aiAPI } from '@/lib/api';
+import { complaintsAPI, aiAPI, getImageUrl } from '@/lib/api';
 import {
     computeDashboardSummaryFromComplaints,
     filterComplaintsBySummaryBucket,
@@ -16,17 +16,6 @@ import {
     MapPin, Loader2, ArrowRight, Clock, CheckCircle, AlertTriangle,
     ChevronDown, ChevronUp, ListTodo, Brain, BarChart3, Search
 } from 'lucide-react';
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
-const getImageUrl = (img) => {
-    if (!img) return '';
-    const raw = typeof img === 'string' ? img : (img?.s3_key || img?.path || img?.url || '');
-    if (!raw) return '';
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
-    if (raw.startsWith('/api/')) return `${API_BASE}${raw}`;
-    if (raw.startsWith('/uploads/')) return `${API_BASE}${raw}`;
-    return `${API_BASE}/api/media/${raw.replace(/^\//, '')}`;
-};
 
 const STATUS_ORDER = ['submitted', 'inspection', 'field_work', 'verification', 'resolved', 'closed'];
 

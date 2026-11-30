@@ -5,26 +5,83 @@ import { getStoredUser, setStoredUser, setToken, removeToken, authAPI } from './
 
 const AuthContext = createContext(null);
 
+async function syncWebSession(accessToken) {
+    return fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access_token: accessToken }),
+        credentials: 'same-origin',
+    });
+}
+
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [sessionSynced, setSessionSynced] = useState(false);
 
     useEffect(() => {
-        // Check for stored user on mount
-        const timer = setTimeout(() => {
+        let active = true;
+        // Check for stored user on mount and keep Next.js session cookie in sync
+        const timer = setTimeout(async () => {
             const storedUser = getStoredUser();
-            if (storedUser) {
-                setUser(storedUser);
+            const storedToken =
+                typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+
+            if (storedUser && storedToken) {
+                try {
+                    const res = await syncWebSession(storedToken);
+                    if (res.status === 401) {
+                        removeToken();
+                        if (active) {
+                            setUser(null);
+                            setSessionSynced(false);
+                            setLoading(false);
+                        }
+                        return;
+                    }
+                    if (active && res.ok) {
+                        setSessionSynced(true);
+                    }
+                } catch {
+                    // Best-effort sync; keep local state if temporarily offline
+                }
+                if (active) {
+                    setUser(storedUser);
+                }
+            } else if (storedUser) {
+                if (active) {
+                    setUser(storedUser);
+                }
             }
-            setLoading(false);
+
+            if (active) {
+                setLoading(false);
+            }
         }, 0);
-        return () => clearTimeout(timer);
+        return () => {
+            active = false;
+            clearTimeout(timer);
+        };
     }, []);
 
-    const login = (userData, token) => {
+    const login = async (userData, token) => {
+        const res = await syncWebSession(token);
+
+        if (!res.ok) {
+            let detail = 'Failed to establish authenticated web session';
+            try {
+                const errData = await res.json();
+                if (errData?.detail) detail = errData.detail;
+            } catch {
+                // Ignore non-JSON error body
+            }
+            throw new Error(detail);
+        }
+
         setUser(userData);
         setStoredUser(userData);
         setToken(token);
+        setSessionSynced(true);
     };
 
     const logout = async () => {
@@ -33,12 +90,21 @@ export function AuthProvider({ children }) {
         } catch {
             // Ignore network errors on logout to allow clean local exit
         }
+        try {
+            await fetch('/api/session', {
+                method: 'DELETE',
+                credentials: 'same-origin',
+            });
+        } catch {
+            // Ignore network errors on session cookie cleanup
+        }
         setUser(null);
+        setSessionSynced(false);
         removeToken();
     };
 
     return (
-        <AuthContext.Provider value={{ user, login, logout, loading }}>
+        <AuthContext.Provider value={{ user, login, logout, loading, sessionSynced }}>
             {children}
         </AuthContext.Provider>
     );

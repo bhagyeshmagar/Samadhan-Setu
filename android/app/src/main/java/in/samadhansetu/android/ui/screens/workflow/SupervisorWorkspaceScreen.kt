@@ -1,7 +1,9 @@
 package `in`.samadhansetu.android.ui.screens.workflow
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -9,7 +11,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import `in`.samadhansetu.android.data.api.RetrofitClient
 import `in`.samadhansetu.android.data.model.ComplaintResponse
 import `in`.samadhansetu.android.ui.components.*
 import `in`.samadhansetu.android.ui.i18n.LocalStrings
@@ -76,6 +82,27 @@ fun SupervisorWorkspaceScreen(
                                         }
                                         Text(item.title, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                                         ZeroPillMetaLine(listOfNotNull(item.location ?: item.ward, item.priority?.uppercase()))
+                                        val thumbs = (
+                                            item.displayAttachments +
+                                                item.inspectionImages.orEmpty() +
+                                                item.resolutionProof.orEmpty() +
+                                                item.verificationProof.orEmpty()
+                                        ).filter { it.isNotBlank() }.distinct()
+                                        if (thumbs.isNotEmpty()) {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(thumbs) { rawUrl ->
+                                                    AsyncImage(
+                                                        model              = RetrofitClient.authenticatedMediaUrl(rawUrl),
+                                                        contentDescription = s.evidencePhotos,
+                                                        contentScale       = ContentScale.Crop,
+                                                        modifier           = Modifier
+                                                            .size(88.dp, 68.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(c.bgSection),
+                                                    )
+                                                }
+                                            }
+                                        }
                                         if (item.status.lowercase().startsWith("appeal")) {
                                             Button(
                                                 onClick  = { adjudicating = item },

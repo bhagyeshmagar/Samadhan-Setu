@@ -109,10 +109,13 @@ data class ComplaintResponse(
     @SerializedName("appeal_level") val appealLevel: Int? = 0,
     @SerializedName("action_taken_report") val actionTakenReport: String? = null,
     val upvotes: Int? = 0,
+    @SerializedName("has_upvoted") val hasUpvoted: Boolean? = false,
+    @SerializedName("comment_count") val commentCount: Int? = 0,
     val attachments: List<String>? = emptyList(),
     @SerializedName("citizen_evidence") val citizenEvidence: List<String>? = emptyList(),
     @SerializedName("inspection_images") val inspectionImages: List<String>? = emptyList(),
     @SerializedName("resolution_proof") val resolutionProof: List<String>? = emptyList(),
+    @SerializedName("verification_proof") val verificationProof: List<String>? = emptyList(),
     @SerializedName("resolution_remarks") val resolutionRemarks: String? = null,
     @SerializedName("citizen_rating") val citizenRating: Int? = null,
     @SerializedName("feedback_text") val feedbackText: String? = null,
@@ -163,6 +166,34 @@ data class UpvoteResponse(
     @SerializedName("has_upvoted") val hasUpvoted: Boolean = true,
 )
 
+data class CommentItem(
+    val id: String,
+    @SerializedName("complaint_id") val complaintId: String? = null,
+    @SerializedName("user_name") val userName: String = "Citizen",
+    @SerializedName("user_role") val userRole: String? = null,
+    val body: String,
+    @SerializedName("is_owner") val isOwner: Boolean = false,
+    @SerializedName("can_delete") val canDelete: Boolean = false,
+    @SerializedName("comment_count") val commentCount: Int? = null,
+    @SerializedName("created_at") val createdAt: String? = null,
+)
+
+data class CommentListResponse(
+    val comments: List<CommentItem> = emptyList(),
+    val total: Int = 0,
+    val page: Int = 1,
+    @SerializedName("page_size") val pageSize: Int = 50,
+)
+
+data class CommentCreateRequest(
+    val body: String,
+)
+
+data class DeleteCommentResponse(
+    val deleted: Boolean = true,
+    @SerializedName("comment_count") val commentCount: Int = 0,
+)
+
 data class UploadImagesResponse(
     val message: String? = null,
     val uploaded: List<String> = emptyList(),
@@ -173,12 +204,16 @@ data class UploadImagesResponse(
 
 data class WorkflowProofItem(
     val id: String,
+    val stage: String? = null,
+    val url: String? = null,
     @SerializedName("media_type") val mediaType: String,
     @SerializedName("file_name") val fileName: String? = null,
     @SerializedName("s3_key") val s3Key: String? = null,
     val latitude: Double? = null,
     val longitude: Double? = null,
     @SerializedName("distance_from_citizen_m") val distanceFromCitizenM: Int? = null,
+    @SerializedName("uploaded_by_name") val uploadedByName: String? = null,
+    val notes: String? = null,
     @SerializedName("captured_at") val capturedAt: String? = null,
 )
 

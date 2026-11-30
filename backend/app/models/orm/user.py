@@ -9,7 +9,7 @@ from .enums import UserRole, pg_enum
 
 if TYPE_CHECKING:
     from .officer import Officer
-    from .complaint import Complaint, ComplaintTimeline, ComplaintVote, CitizenFeedback
+    from .complaint import Complaint, ComplaintTimeline, ComplaintVote, CitizenFeedback, ComplaintComment
     from .audit import Notification
 
 class User(Base):
@@ -86,4 +86,7 @@ class User(Base):
     )
     notifications: Mapped[List["Notification"]] = relationship(
         "Notification", back_populates="user", cascade="all, delete-orphan"
+    )
+    comments: Mapped[List["ComplaintComment"]] = relationship(
+        "ComplaintComment", back_populates="user", cascade="all, delete-orphan"
     )

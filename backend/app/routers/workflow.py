@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,12 +32,15 @@ from app.models.orm import (
     ComplaintPriority,
     ComplaintStatus,
     ComplaintTimeline,
+    Department,
     MediaType,
     Officer,
     Team,
     User,
 )
+from app.models.orm.enums import UserRole
 from app.services.state_machine import is_valid_transition
+from app.services.storage import storage
 
 router = APIRouter(prefix="/api/workflow", tags=["Multi-Role Workflow"])
 
@@ -44,6 +48,26 @@ MAX_PROOF_BYTES = 5 * 1024 * 1024
 MAX_PROOF_FILES = 4
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
 ALLOWED_GPS_SOURCES = {"live_gps", "exif_gps", "manual_pin", "manual_fallback"}
+
+MEDIA_TYPE_TO_STAGE = {
+    MediaType.PROOF_PHOTO: ("citizen_proof", "citizen"),
+    MediaType.INSPECTION_PHOTO: ("initial_inspection", "inspection"),
+    MediaType.RESOLUTION_PHOTO: ("team_resolution", "resolution"),
+    MediaType.VERIFICATION_PHOTO: ("final_verification", "verification"),
+}
+
+_GPS_SOURCE_RE = re.compile(r"gps_source=([a-z0-9_]+)", re.IGNORECASE)
+_GPS_ACCURACY_RE = re.compile(r"accuracy=([0-9]+(?:\.[0-9]+)?)m", re.IGNORECASE)
+
+
+def _parse_device_metadata(device_info: Optional[str]) -> tuple[Optional[str], Optional[float]]:
+    if not device_info:
+        return None, None
+    src_match = _GPS_SOURCE_RE.search(device_info)
+    acc_match = _GPS_ACCURACY_RE.search(device_info)
+    gps_source = src_match.group(1).lower() if src_match else None
+    gps_accuracy_m = float(acc_match.group(1)) if acc_match else None
+    return gps_source, gps_accuracy_m
 
 
 def _detect_image_magic_type(raw: bytes) -> Optional[str]:
@@ -169,33 +193,25 @@ async def _save_proof_upload(
     ext = mime_to_ext.get(detected_mime, ".jpg")
 
     safe_name = f"{media_type.value}_{complaint.id}_{uuid.uuid4().hex[:8]}{ext}"
-    upload_dir = os.path.realpath(
-        os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "uploads",
-            "proofs",
-        )
-    )
-    os.makedirs(upload_dir, exist_ok=True)
-    disk_path = os.path.realpath(os.path.join(upload_dir, safe_name))
-    if not disk_path.startswith(upload_dir + os.sep):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid upload path.")
-    with open(disk_path, "wb") as out:
-        out.write(raw)
+    storage_key = f"proofs/{safe_name}"
+    await storage.save_file(raw, key=storage_key)
 
+    now_utc = datetime.now(timezone.utc)
     media = ComplaintMedia(
+        id=uuid.uuid4(),
         complaint_id=complaint.id,
         media_type=media_type,
-        s3_key=f"proofs/{safe_name}",
+        s3_key=storage_key,
         file_name=os.path.basename(file.filename or safe_name)[:120],
         file_size_bytes=len(raw),
         mime_type=detected_mime,
         latitude=latitude,
         longitude=longitude,
-        captured_at=captured_at or datetime.now(timezone.utc),
+        captured_at=captured_at or now_utc,
         device_info=device_info[:250],
         has_watermark=True,
         uploaded_by=uploader.id,
+        created_at=now_utc,
     )
     session.add(media)
     return media
@@ -218,64 +234,257 @@ async def _collect_proof_files(
     return collected
 
 
-async def _serialize_complaint(session: AsyncSession, c: Complaint) -> dict:
+def _serialize_proof_record(
+    m: ComplaintMedia,
+    c: Complaint,
+    uploader_name: Optional[str],
+    stage_notes: dict[str, str],
+) -> tuple[str, dict]:
+    stage, group_key = MEDIA_TYPE_TO_STAGE.get(m.media_type, ("citizen_proof", "citizen"))
+    dist = (
+        0
+        if stage == "citizen_proof"
+        else compute_distance_meters(c.latitude, c.longitude, m.latitude, m.longitude)
+    )
+    gps_source, gps_accuracy_m = _parse_device_metadata(m.device_info)
+    fallback_note = (
+        c.description
+        if stage == "citizen_proof"
+        else (c.resolution_remarks if stage == "team_resolution" else stage_notes.get(stage))
+    )
+    note = stage_notes.get(stage) or fallback_note
+    ts = m.captured_at or m.created_at
+    lat = m.latitude if m.latitude is not None else (c.latitude if stage == "citizen_proof" else None)
+    lng = m.longitude if m.longitude is not None else (c.longitude if stage == "citizen_proof" else None)
+    return group_key, {
+        "id": str(m.id),
+        "stage": stage,
+        "media_type": m.media_type.value,
+        "file_name": m.file_name,
+        "url": f"/api/media/{m.id}",
+        "s3_key": m.s3_key,
+        "latitude": lat,
+        "longitude": lng,
+        "gps_source": gps_source,
+        "gps_accuracy_m": gps_accuracy_m,
+        "distance_meters": dist,
+        "distance_from_citizen_m": dist,
+        "captured_at": ts.isoformat() if ts else None,
+        "uploaded_by": str(m.uploaded_by) if m.uploaded_by else None,
+        "uploaded_by_name": uploader_name or "Field Official",
+        "notes": note,
+    }
+
+
+async def _serialize_complaints(session: AsyncSession, complaints: list[Complaint]) -> list[dict]:
+    if not complaints:
+        return []
+
+    complaint_ids = [c.id for c in complaints]
+    dept_ids = {c.department_id for c in complaints if c.department_id}
+    officer_ids = {
+        oid
+        for c in complaints
+        for oid in (c.nodal_officer_id, c.assigned_inspector_id, c.verification_inspector_id)
+        if oid
+    }
+    team_ids = {c.assigned_team_id for c in complaints if c.assigned_team_id}
+    user_ids = {c.citizen_id for c in complaints if c.citizen_id}
+
     media_res = await session.execute(
         select(ComplaintMedia)
-        .where(ComplaintMedia.complaint_id == c.id)
-        .order_by(ComplaintMedia.created_at.desc())
+        .where(ComplaintMedia.complaint_id.in_(complaint_ids))
+        .order_by(ComplaintMedia.created_at.asc())
     )
-    media_rows = media_res.scalars().all()
-    grouped = {
-        "citizen": [],
-        "inspection": [],
-        "resolution": [],
-        "verification": [],
-    }
-    for m in media_rows:
-        item = {
-            "id": str(m.id),
-            "media_type": m.media_type.value,
-            "file_name": m.file_name,
-            "s3_key": m.s3_key,
-            "latitude": m.latitude,
-            "longitude": m.longitude,
-            "distance_from_citizen_m": compute_distance_meters(
-                c.latitude, c.longitude, m.latitude, m.longitude
-            ),
-            "captured_at": m.captured_at.isoformat() if m.captured_at else None,
-        }
-        if m.media_type == MediaType.PROOF_PHOTO:
-            grouped["citizen"].append(item)
-        elif m.media_type == MediaType.INSPECTION_PHOTO:
-            grouped["inspection"].append(item)
-        elif m.media_type == MediaType.RESOLUTION_PHOTO:
-            grouped["resolution"].append(item)
-        elif m.media_type == MediaType.VERIFICATION_PHOTO:
-            grouped["verification"].append(item)
+    media_by_complaint: dict[uuid.UUID, list[ComplaintMedia]] = {}
+    for m in media_res.scalars().all():
+        media_by_complaint.setdefault(m.complaint_id, []).append(m)
+        if m.uploaded_by:
+            user_ids.add(m.uploaded_by)
 
-    return {
-        "id": str(c.id),
-        "complaint_number": c.complaint_number,
-        "title": c.title,
-        "description": c.description,
-        "category": c.category,
-        "priority": c.priority.value if c.priority else "medium",
-        "status": c.status.value if c.status else "submitted",
-        "address": c.address,
-        "ward": c.ward,
-        "latitude": c.latitude,
-        "longitude": c.longitude,
-        "department_id": str(c.department_id) if c.department_id else None,
-        "nodal_officer_id": str(c.nodal_officer_id) if c.nodal_officer_id else None,
-        "assigned_inspector_id": str(c.assigned_inspector_id) if c.assigned_inspector_id else None,
-        "verification_inspector_id": str(c.verification_inspector_id) if c.verification_inspector_id else None,
-        "assigned_team_id": str(c.assigned_team_id) if c.assigned_team_id else None,
-        "rework_reason": c.rework_reason,
-        "resolution_remarks": c.resolution_remarks,
-        "sla_deadline": c.sla_deadline.isoformat() if c.sla_deadline else None,
-        "created_at": c.created_at.isoformat() if c.created_at else None,
-        "proofs": grouped,
-    }
+    timeline_res = await session.execute(
+        select(ComplaintTimeline)
+        .where(ComplaintTimeline.complaint_id.in_(complaint_ids))
+        .order_by(ComplaintTimeline.created_at.asc())
+    )
+    timeline_by_complaint: dict[uuid.UUID, list[ComplaintTimeline]] = {}
+    for t in timeline_res.scalars().all():
+        timeline_by_complaint.setdefault(t.complaint_id, []).append(t)
+        if t.changed_by:
+            user_ids.add(t.changed_by)
+
+    depts_map: dict[uuid.UUID, Department] = {}
+    if dept_ids:
+        res = await session.execute(select(Department).where(Department.id.in_(dept_ids)))
+        depts_map = {d.id: d for d in res.scalars().all()}
+
+    officers_map: dict[uuid.UUID, Officer] = {}
+    if officer_ids:
+        res = await session.execute(select(Officer).where(Officer.id.in_(officer_ids)))
+        for off in res.scalars().all():
+            officers_map[off.id] = off
+            if off.user_id:
+                user_ids.add(off.user_id)
+
+    teams_map: dict[uuid.UUID, Team] = {}
+    team_lead_officer_by_team: dict[uuid.UUID, Officer] = {}
+    if team_ids:
+        res = await session.execute(select(Team).where(Team.id.in_(team_ids)))
+        for tm in res.scalars().all():
+            teams_map[tm.id] = tm
+            if tm.head_officer_id:
+                user_ids.add(tm.head_officer_id)
+        lead_res = await session.execute(
+            select(Officer).where(
+                Officer.team_id.in_(team_ids),
+                Officer.officer_role == "team_lead",
+            )
+        )
+        for lead_off in lead_res.scalars().all():
+            if lead_off.team_id and lead_off.team_id not in team_lead_officer_by_team:
+                team_lead_officer_by_team[lead_off.team_id] = lead_off
+                if lead_off.user_id:
+                    user_ids.add(lead_off.user_id)
+
+    users_map: dict[uuid.UUID, User] = {}
+    if user_ids:
+        res = await session.execute(select(User).where(User.id.in_(user_ids)))
+        users_map = {u.id: u for u in res.scalars().all()}
+
+    serialized: list[dict] = []
+    for c in complaints:
+        tl_rows = timeline_by_complaint.get(c.id, [])
+        stage_notes: dict[str, str] = {}
+        status_history: list[dict] = []
+        for row in tl_rows:
+            actor = users_map.get(row.changed_by) if row.changed_by else None
+            if row.status_to == ComplaintStatus.INSPECTION_SUBMITTED.value and row.notes:
+                stage_notes["initial_inspection"] = row.notes
+            elif row.status_to in {
+                ComplaintStatus.VERIFICATION_SUBMITTED.value,
+                ComplaintStatus.REDRESSAL_REWORK.value,
+            } and row.notes:
+                stage_notes["final_verification"] = row.notes
+            status_history.append(
+                {
+                    "id": str(row.id),
+                    "from_status": row.status_from,
+                    "to_status": row.status_to,
+                    "actor_role": row.actor_role,
+                    "remarks": row.notes or "",
+                    "notes": row.notes or "",
+                    "updated_by_name": actor.name if actor else None,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+            )
+
+        grouped = {"citizen": [], "inspection": [], "resolution": [], "verification": []}
+        proof_records: list[dict] = []
+        for m in media_by_complaint.get(c.id, []):
+            uploader = users_map.get(m.uploaded_by) if m.uploaded_by else None
+            group_key, rec = _serialize_proof_record(
+                m, c, uploader.name if uploader else None, stage_notes
+            )
+            grouped[group_key].append(rec)
+            proof_records.append(rec)
+
+        dept = depts_map.get(c.department_id) if c.department_id else None
+        nodal_off = officers_map.get(c.nodal_officer_id) if c.nodal_officer_id else None
+        insp_off = officers_map.get(c.assigned_inspector_id) if c.assigned_inspector_id else None
+        verif_off = (
+            officers_map.get(c.verification_inspector_id)
+            if c.verification_inspector_id
+            else insp_off
+        )
+        team_obj = teams_map.get(c.assigned_team_id) if c.assigned_team_id else None
+        citizen_obj = users_map.get(c.citizen_id) if (c.citizen_id and not c.is_anonymous) else None
+
+        nodal_user = users_map.get(nodal_off.user_id) if nodal_off else None
+        insp_user = users_map.get(insp_off.user_id) if insp_off else None
+        verif_user = users_map.get(verif_off.user_id) if verif_off else None
+
+        team_lead_name = None
+        if team_obj:
+            if team_obj.head_officer_id and team_obj.head_officer_id in users_map:
+                team_lead_name = users_map[team_obj.head_officer_id].name
+            elif team_obj.id in team_lead_officer_by_team:
+                lead_uid = team_lead_officer_by_team[team_obj.id].user_id
+                if lead_uid in users_map:
+                    team_lead_name = users_map[lead_uid].name
+
+        serialized.append(
+            {
+                "id": str(c.id),
+                "complaint_number": c.complaint_number,
+                "title": c.title,
+                "description": c.description,
+                "category": c.category,
+                "sub_category": c.sub_category,
+                "priority": c.priority.value if c.priority else "medium",
+                "ai_confidence": c.ai_confidence,
+                "status": c.status.value if c.status else "submitted",
+                "address": c.address,
+                "ward": c.ward,
+                "location": c.address or c.ward or "",
+                "city": c.city,
+                "state": c.state,
+                "latitude": c.latitude,
+                "longitude": c.longitude,
+                "department_id": str(c.department_id) if c.department_id else None,
+                "department_name": dept.name if dept else c.category,
+                "nodal_officer_id": str(c.nodal_officer_id) if c.nodal_officer_id else None,
+                "nodal_officer_name": nodal_user.name if nodal_user else None,
+                "assigned_inspector_id": str(c.assigned_inspector_id) if c.assigned_inspector_id else None,
+                "assigned_inspector_name": insp_user.name if insp_user else None,
+                "assigned_inspector_employee_id": insp_off.employee_id if insp_off else None,
+                "verification_inspector_id": str(c.verification_inspector_id) if c.verification_inspector_id else None,
+                "verification_inspector_name": verif_user.name if verif_user else None,
+                "assigned_team_id": str(c.assigned_team_id) if c.assigned_team_id else None,
+                "assigned_team_name": team_obj.name if team_obj else None,
+                "assigned_team_code": team_obj.code if team_obj else None,
+                "assigned_team_lead_name": team_lead_name,
+                "rework_reason": c.rework_reason,
+                "resolution_remarks": c.resolution_remarks,
+                "sla_deadline": c.sla_deadline.isoformat() if c.sla_deadline else None,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+                "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+                "resolved_at": c.resolved_at.isoformat() if c.resolved_at else None,
+                "citizen": {
+                    "id": str(citizen_obj.id),
+                    "name": citizen_obj.name,
+                    "full_name": citizen_obj.name,
+                    "email": citizen_obj.email,
+                    "phone": citizen_obj.phone,
+                }
+                if citizen_obj
+                else None,
+                "attachments": [p["url"] for p in grouped["citizen"]],
+                "citizen_evidence": [p["url"] for p in grouped["citizen"]],
+                "inspection_images": [p["url"] for p in grouped["inspection"]],
+                "resolution_proof": [p["url"] for p in grouped["resolution"]],
+                "verification_proof": [p["url"] for p in grouped["verification"]],
+                "proof_records": proof_records,
+                "proofs": grouped,
+                "status_history": status_history,
+            }
+        )
+    return serialized
+
+
+async def _serialize_complaint(session: AsyncSession, c: Complaint) -> dict:
+    return (await _serialize_complaints(session, [c]))[0]
+
+
+async def _build_upload_response(
+    session: AsyncSession,
+    complaint: Complaint,
+    saved_media: list[ComplaintMedia],
+) -> dict:
+    """Serialize complaint after upload and include newly uploaded proof items."""
+    detail = await _serialize_complaint(session, complaint)
+    saved_ids = {str(m.id) for m in saved_media}
+    uploaded_proofs = [p for p in detail["proof_records"] if p["id"] in saved_ids]
+    return {**detail, "uploaded_proofs": uploaded_proofs}
 
 
 def _record_transition(
@@ -361,23 +570,235 @@ class FinalDecisionRequest(BaseModel):
     new_inspector_id: Optional[uuid.UUID] = None
 
 
+class StartWorkRequest(BaseModel):
+    notes: Optional[str] = None
+
+
+# ─── PURE DASHBOARD PROJECTION HELPERS ────────────────────────────────────────
+
+def build_nodal_metrics(serialized_complaints: list[dict]) -> dict:
+    return {
+        "total": len(serialized_complaints),
+        "new_intake": sum(
+            1 for c in serialized_complaints if c["status"] in {"submitted", "verified", "assigned"}
+        ),
+        "inspection_in_flight": sum(
+            1 for c in serialized_complaints if c["status"] in {"inspection_assigned", "inspection_rework"}
+        ),
+        "inspection_review": sum(
+            1 for c in serialized_complaints if c["status"] == "inspection_submitted"
+        ),
+        "ready_for_team": sum(
+            1 for c in serialized_complaints if c["status"] in {"inspection_verified", "redressal_rework"}
+        ),
+        "active_field_work": sum(
+            1
+            for c in serialized_complaints
+            if c["status"] in {"team_assigned", "work_in_progress", "verification_assigned"}
+        ),
+        "final_approval": sum(
+            1 for c in serialized_complaints if c["status"] == "verification_submitted"
+        ),
+        "resolved": sum(
+            1 for c in serialized_complaints if c["status"] in {"resolved", "closed"}
+        ),
+    }
+
+
+def build_inspector_dashboard_payload(
+    inspector_id: str,
+    officer_meta: dict,
+    items: list[dict],
+) -> dict:
+    initial_inspections = [
+        c
+        for c in items
+        if c.get("assigned_inspector_id") == inspector_id
+        and c.get("status") in {"inspection_assigned", "inspection_rework"}
+    ]
+    post_verifications = [
+        c
+        for c in items
+        if (
+            c.get("verification_inspector_id") == inspector_id
+            or (
+                not c.get("verification_inspector_id")
+                and c.get("assigned_inspector_id") == inspector_id
+            )
+        )
+        and c.get("status") == "verification_assigned"
+    ]
+    rework_items = [
+        c
+        for c in items
+        if c.get("assigned_inspector_id") == inspector_id
+        and c.get("status") == "inspection_rework"
+    ]
+    completed_or_submitted = [
+        c
+        for c in items
+        if c.get("status")
+        in {
+            "inspection_submitted",
+            "inspection_verified",
+            "team_assigned",
+            "work_in_progress",
+            "resolution_submitted",
+            "verification_submitted",
+            "resolved",
+            "closed",
+        }
+    ]
+    return {
+        "inspector_id": inspector_id,
+        "officer": officer_meta,
+        "metrics": {
+            "initial_pending": len(initial_inspections),
+            "post_verification_pending": len(post_verifications),
+            "rework_requested": len(rework_items),
+            "completed_or_submitted": len(completed_or_submitted),
+            "total_my_tasks": len(items),
+        },
+        "initial_inspections": initial_inspections,
+        "post_verifications": post_verifications,
+        "rework_items": rework_items,
+        "all_tasks": items,
+        "complaints": items,
+    }
+
+
+def build_team_dashboard_payload(
+    team_meta: Optional[dict],
+    items: list[dict],
+) -> dict:
+    assigned_orders = [c for c in items if c.get("status") == "team_assigned"]
+    in_progress_orders = [c for c in items if c.get("status") == "work_in_progress"]
+    rework_orders = [c for c in items if c.get("status") == "redressal_rework"]
+    submitted_orders = [
+        c
+        for c in items
+        if c.get("status")
+        in {
+            "resolution_submitted",
+            "verification_assigned",
+            "verification_submitted",
+            "resolved",
+            "closed",
+        }
+    ]
+    active_count = len(assigned_orders) + len(in_progress_orders) + len(rework_orders)
+    enriched_team = {**team_meta, "active_work_orders": active_count} if team_meta else None
+    return {
+        "team": enriched_team,
+        "metrics": {
+            "assigned": len(assigned_orders),
+            "in_progress": len(in_progress_orders),
+            "rework_required": len(rework_orders),
+            "submitted_or_resolved": len(submitted_orders),
+            "total_orders": len(items),
+        },
+        "assigned_orders": assigned_orders,
+        "in_progress_orders": in_progress_orders,
+        "rework_orders": rework_orders,
+        "submitted_orders": submitted_orders,
+        "all_orders": items,
+        "complaints": items,
+    }
+
+
+async def _optional_officer_profile(session: AsyncSession, user: User) -> Optional[Officer]:
+    res = await session.execute(select(Officer).where(Officer.user_id == user.id))
+    off = res.scalars().first()
+    if off and off.is_active:
+        return off
+    return None
+
+
+async def _resolve_nodal_context(
+    session: AsyncSession,
+    current_user: User,
+    requested_dept_id: Optional[uuid.UUID] = None,
+) -> tuple[Optional[Officer], Optional[uuid.UUID]]:
+    if current_user.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
+        officer = await _optional_officer_profile(session, current_user)
+        if requested_dept_id:
+            return officer, requested_dept_id
+        if officer:
+            return officer, officer.department_id
+        dept_res = await session.execute(
+            select(Department.id)
+            .where(Department.is_active.is_(True))
+            .order_by(Department.name.asc())
+            .limit(1)
+        )
+        return None, dept_res.scalar_one_or_none()
+
+    nodal = await _get_officer_profile(session, current_user)
+    if requested_dept_id and requested_dept_id != nodal.department_id:
+        raise HTTPException(status_code=403, detail="Department access denied for Nodal Officer.")
+    return nodal, nodal.department_id
+
+
+async def _require_complaint_for_nodal(
+    session: AsyncSession,
+    current_user: User,
+    complaint_id: uuid.UUID,
+) -> tuple[Optional[Officer], Optional[uuid.UUID], Complaint]:
+    complaint = await session.get(Complaint, complaint_id)
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    if current_user.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
+        officer = await _optional_officer_profile(session, current_user)
+        return officer, complaint.department_id, complaint
+
+    nodal = await _get_officer_profile(session, current_user)
+    if complaint.department_id != nodal.department_id:
+        raise HTTPException(status_code=403, detail="Complaint belongs to another department.")
+    return nodal, nodal.department_id, complaint
+
+
 # ─── NODAL OFFICER ENDPOINTS ──────────────────────────────────────────────────
 
 @router.get("/nodal/dashboard")
 async def nodal_dashboard(
+    department_id: Optional[uuid.UUID] = Query(default=None),
     current_user: User = Depends(require_nodal_officer),
     session: AsyncSession = Depends(get_async_session),
 ):
-    officer = await _get_officer_profile(session, current_user)
-    dept_id = officer.department_id
+    _, dept_id = await _resolve_nodal_context(session, current_user, department_id)
+    if not dept_id:
+        return {
+            "department_id": None,
+            "department": None,
+            "metrics": build_nodal_metrics([]),
+            "complaints": [],
+            "inspectors": [],
+            "teams": [],
+        }
 
+    dept = await session.get(Department, dept_id)
     c_res = await session.execute(
         select(Complaint)
         .where(Complaint.department_id == dept_id)
-        .order_by(Complaint.created_at.desc())
+        .order_by(Complaint.updated_at.desc(), Complaint.created_at.desc())
     )
     complaints = c_res.scalars().all()
-    serialized = [await _serialize_complaint(session, c) for c in complaints]
+    serialized = await _serialize_complaints(session, complaints)
+
+    insp_active_counts: dict[str, int] = {}
+    team_active_counts: dict[str, int] = {}
+    for c in serialized:
+        st = c["status"]
+        aid = c.get("assigned_inspector_id")
+        vid = c.get("verification_inspector_id")
+        tid = c.get("assigned_team_id")
+        if aid and st in {"inspection_assigned", "inspection_rework", "inspection_submitted"}:
+            insp_active_counts[aid] = insp_active_counts.get(aid, 0) + 1
+        if vid and st == "verification_assigned":
+            insp_active_counts[vid] = insp_active_counts.get(vid, 0) + 1
+        if tid and st in {"team_assigned", "work_in_progress", "redressal_rework", "resolution_submitted"}:
+            team_active_counts[tid] = team_active_counts.get(tid, 0) + 1
 
     insp_res = await session.execute(
         select(Officer, User)
@@ -388,34 +809,92 @@ async def nodal_dashboard(
             Officer.officer_role == "inspection_officer",
         )
     )
-    inspectors = [
-        {
-            "id": str(off.id),
-            "name": u.name,
-            "email": u.email,
-            "designation": off.designation,
-            "active_tasks": off.current_active_count,
-        }
-        for off, u in insp_res.all()
-    ]
+    inspectors = []
+    for off, u in insp_res.all():
+        oid = str(off.id)
+        active_load = insp_active_counts.get(oid, 0)
+        inspectors.append(
+            {
+                "id": oid,
+                "user_id": str(u.id),
+                "name": u.name,
+                "email": u.email,
+                "employee_id": off.employee_id,
+                "officer_role": off.officer_role,
+                "designation": off.designation,
+                "department_id": str(off.department_id),
+                "is_active": off.is_active,
+                "jurisdiction_wards": off.jurisdiction_wards or [],
+                "active_inspections": active_load,
+                "active_tasks": active_load,
+            }
+        )
 
     teams_res = await session.execute(
         select(Team).where(Team.department_id == dept_id, Team.is_active.is_(True))
     )
-    teams = [
+    team_rows = teams_res.scalars().all()
+    lead_user_ids = {t.head_officer_id for t in team_rows if t.head_officer_id}
+    lead_users_map: dict[uuid.UUID, User] = {}
+    if lead_user_ids:
+        u_res = await session.execute(select(User).where(User.id.in_(lead_user_ids)))
+        lead_users_map = {u.id: u for u in u_res.scalars().all()}
+
+    team_ids = {t.id for t in team_rows}
+    fallback_leads: dict[uuid.UUID, str] = {}
+    if team_ids:
+        fl_res = await session.execute(
+            select(Officer, User)
+            .join(User, Officer.user_id == User.id)
+            .where(Officer.team_id.in_(team_ids), Officer.officer_role == "team_lead")
+        )
+        for off, u in fl_res.all():
+            if off.team_id and off.team_id not in fallback_leads:
+                fallback_leads[off.team_id] = u.name
+
+    teams = []
+    for t in team_rows:
+        tid = str(t.id)
+        active_orders = team_active_counts.get(tid, 0)
+        lead_name = (
+            lead_users_map[t.head_officer_id].name
+            if t.head_officer_id and t.head_officer_id in lead_users_map
+            else fallback_leads.get(t.id)
+        )
+        teams.append(
+            {
+                "id": tid,
+                "name": t.name,
+                "code": t.code,
+                "department_id": str(t.department_id),
+                "is_active": t.is_active,
+                "team_lead_name": lead_name,
+                "active_work_orders": active_orders,
+                "active_tasks": active_orders,
+                "daily_capacity": t.daily_capacity,
+                "ward_coverage": t.ward_coverage or [],
+            }
+        )
+
+    dept_payload = (
         {
-            "id": str(t.id),
-            "name": t.name,
-            "code": t.code,
-            "active_tasks": t.active_tasks,
-            "daily_capacity": t.daily_capacity,
-            "ward_coverage": t.ward_coverage or [],
+            "id": str(dept.id),
+            "name": dept.name,
+            "code": dept.code,
+            "city": dept.city,
+            "state": dept.state,
+            "sla_high": dept.sla_high,
+            "sla_medium": dept.sla_medium,
+            "sla_low": dept.sla_low,
         }
-        for t in teams_res.scalars().all()
-    ]
+        if dept
+        else None
+    )
 
     return {
         "department_id": str(dept_id),
+        "department": dept_payload,
+        "metrics": build_nodal_metrics(serialized),
         "complaints": serialized,
         "inspectors": inspectors,
         "teams": teams,
@@ -428,23 +907,62 @@ async def nodal_complaint_history(
     current_user: User = Depends(require_nodal_officer),
     session: AsyncSession = Depends(get_async_session),
 ):
-    nodal = await _get_officer_profile(session, current_user)
-    complaint = await session.get(Complaint, complaint_id)
-    if not complaint:
-        raise HTTPException(status_code=404, detail="Complaint not found.")
-    if complaint.department_id != nodal.department_id:
-        raise HTTPException(status_code=403, detail="Complaint belongs to another department.")
+    _, _, complaint = await _require_complaint_for_nodal(session, current_user, complaint_id)
 
     timeline_res = await session.execute(
         select(ComplaintTimeline)
         .where(ComplaintTimeline.complaint_id == complaint.id)
         .order_by(ComplaintTimeline.created_at.asc())
     )
+    timeline_rows = timeline_res.scalars().all()
     audit_res = await session.execute(
         select(AuditLog)
         .where(AuditLog.entity_type == "complaint", AuditLog.entity_id == str(complaint.id))
         .order_by(AuditLog.created_at.asc())
     )
+    audit_rows = audit_res.scalars().all()
+
+    actor_user_ids = {t.changed_by for t in timeline_rows if t.changed_by}
+    officer_lookup_ids: set[uuid.UUID] = set()
+    team_lookup_ids: set[uuid.UUID] = set()
+    if complaint.assigned_inspector_id:
+        officer_lookup_ids.add(complaint.assigned_inspector_id)
+    if complaint.assigned_team_id:
+        team_lookup_ids.add(complaint.assigned_team_id)
+
+    for log in audit_rows:
+        details = log.details or {}
+        for key in ("inspector_id", "verification_inspector_id"):
+            if details.get(key):
+                try:
+                    officer_lookup_ids.add(uuid.UUID(str(details[key])))
+                except ValueError:
+                    pass
+        if details.get("team_id"):
+            try:
+                team_lookup_ids.add(uuid.UUID(str(details["team_id"])))
+            except ValueError:
+                pass
+
+    officers_map: dict[str, Officer] = {}
+    if officer_lookup_ids:
+        o_res = await session.execute(select(Officer).where(Officer.id.in_(officer_lookup_ids)))
+        for off in o_res.scalars().all():
+            officers_map[str(off.id)] = off
+            if off.user_id:
+                actor_user_ids.add(off.user_id)
+
+    teams_map: dict[str, Team] = {}
+    if team_lookup_ids:
+        t_res = await session.execute(select(Team).where(Team.id.in_(team_lookup_ids)))
+        for tm in t_res.scalars().all():
+            teams_map[str(tm.id)] = tm
+
+    users_map: dict[uuid.UUID, User] = {}
+    if actor_user_ids:
+        u_res = await session.execute(select(User).where(User.id.in_(actor_user_ids)))
+        users_map = {u.id: u for u in u_res.scalars().all()}
+
     status_history = [
         {
             "id": str(item.id),
@@ -452,20 +970,48 @@ async def nodal_complaint_history(
             "to_status": item.status_to,
             "actor_role": item.actor_role,
             "remarks": item.notes or "",
+            "notes": item.notes or "",
+            "updated_by_name": users_map[item.changed_by].name
+            if item.changed_by and item.changed_by in users_map
+            else None,
             "created_at": item.created_at.isoformat() if item.created_at else None,
         }
-        for item in timeline_res.scalars().all()
+        for item in timeline_rows
     ]
-    audit_logs = [
-        {
-            "id": str(log.id),
-            "action": log.action,
-            "actor_role": log.actor_role,
-            "details": log.details or {},
-            "created_at": log.created_at.isoformat() if log.created_at else None,
-        }
-        for log in audit_res.scalars().all()
-    ]
+
+    audit_logs = []
+    for log in audit_rows:
+        details = dict(log.details or {})
+        if not details.get("assignee_name"):
+            insp_ref = details.get("inspector_id") or details.get("verification_inspector_id")
+            if insp_ref and str(insp_ref) in officers_map:
+                off = officers_map[str(insp_ref)]
+                if off.user_id in users_map:
+                    details["assignee_name"] = users_map[off.user_id].name
+            elif details.get("team_id") and str(details["team_id"]) in teams_map:
+                details["assignee_name"] = teams_map[str(details["team_id"])].name
+        audit_logs.append(
+            {
+                "id": str(log.id),
+                "action": log.action,
+                "actor_role": log.actor_role,
+                "details": details,
+                "created_at": log.created_at.isoformat() if log.created_at else None,
+            }
+        )
+
+    assigned_inspector_name = None
+    if complaint.assigned_inspector_id and str(complaint.assigned_inspector_id) in officers_map:
+        off = officers_map[str(complaint.assigned_inspector_id)]
+        if off.user_id in users_map:
+            assigned_inspector_name = users_map[off.user_id].name
+
+    assigned_team_name = (
+        teams_map[str(complaint.assigned_team_id)].name
+        if complaint.assigned_team_id and str(complaint.assigned_team_id) in teams_map
+        else None
+    )
+
     return {
         "complaint_id": str(complaint.id),
         "complaint_number": complaint.complaint_number,
@@ -474,6 +1020,8 @@ async def nodal_complaint_history(
         "priority": complaint.priority.value,
         "sla_deadline": complaint.sla_deadline.isoformat() if complaint.sla_deadline else None,
         "created_at": complaint.created_at.isoformat() if complaint.created_at else None,
+        "assigned_inspector_name": assigned_inspector_name,
+        "assigned_team_name": assigned_team_name,
         "status_history": status_history,
         "audit_logs": audit_logs,
     }
@@ -486,18 +1034,13 @@ async def nodal_assign_inspector(
     current_user: User = Depends(require_nodal_officer),
     session: AsyncSession = Depends(get_async_session),
 ):
-    nodal = await _get_officer_profile(session, current_user)
-    complaint = await session.get(Complaint, complaint_id)
-    if not complaint:
-        raise HTTPException(status_code=404, detail="Complaint not found.")
-    if complaint.department_id != nodal.department_id:
-        raise HTTPException(status_code=403, detail="Complaint belongs to another department.")
+    nodal, dept_id, complaint = await _require_complaint_for_nodal(session, current_user, complaint_id)
 
     inspector = await session.get(Officer, payload.inspector_id)
     if (
         not inspector
         or not inspector.is_active
-        or inspector.department_id != nodal.department_id
+        or inspector.department_id != dept_id
         or inspector.officer_role != "inspection_officer"
     ):
         raise HTTPException(status_code=400, detail="Selected inspection officer is invalid for this department.")
@@ -507,9 +1050,11 @@ async def nodal_assign_inspector(
     if not is_valid_transition(old_status, new_status):
         raise HTTPException(status_code=400, detail=f"Cannot assign inspector from state '{old_status}'.")
 
+    insp_user = await session.get(User, inspector.user_id)
     priority_suffix = _apply_assignment_priority(complaint, payload.priority) or ""
     complaint.status = ComplaintStatus.INSPECTION_ASSIGNED
-    complaint.nodal_officer_id = nodal.id
+    if nodal:
+        complaint.nodal_officer_id = nodal.id
     complaint.assigned_inspector_id = inspector.id
     complaint.rework_reason = None
     _record_transition(
@@ -520,7 +1065,11 @@ async def nodal_assign_inspector(
         current_user,
         (payload.notes or "Assigned site inspection to Inspection Officer.") + priority_suffix,
         "assign_inspector",
-        {"inspector_id": str(inspector.id), "priority": complaint.priority.value},
+        {
+            "inspector_id": str(inspector.id),
+            "assignee_name": insp_user.name if insp_user else None,
+            "priority": complaint.priority.value,
+        },
     )
     await session.commit()
     return await _serialize_complaint(session, complaint)
@@ -533,17 +1082,13 @@ async def nodal_review_inspection(
     current_user: User = Depends(require_nodal_officer),
     session: AsyncSession = Depends(get_async_session),
 ):
-    nodal = await _get_officer_profile(session, current_user)
-    complaint = await session.get(Complaint, complaint_id)
-    if not complaint:
-        raise HTTPException(status_code=404, detail="Complaint not found.")
-    if complaint.department_id != nodal.department_id:
-        raise HTTPException(status_code=403, detail="Complaint belongs to another department.")
+    _, dept_id, complaint = await _require_complaint_for_nodal(session, current_user, complaint_id)
 
     old_status = complaint.status.value
     if old_status != ComplaintStatus.INSPECTION_SUBMITTED.value:
         raise HTTPException(status_code=400, detail="Inspection proof must be submitted before review.")
 
+    details: Optional[dict] = None
     if payload.decision == "approve":
         complaint.status = ComplaintStatus.INSPECTION_VERIFIED
         complaint.rework_reason = None
@@ -558,12 +1103,17 @@ async def nodal_review_inspection(
         if not payload.new_inspector_id:
             raise HTTPException(status_code=400, detail="new_inspector_id is required to reassign.")
         new_insp = await session.get(Officer, payload.new_inspector_id)
-        if not new_insp or new_insp.department_id != nodal.department_id or new_insp.officer_role != "inspection_officer":
+        if not new_insp or new_insp.department_id != dept_id or new_insp.officer_role != "inspection_officer":
             raise HTTPException(status_code=400, detail="Invalid replacement inspection officer.")
+        insp_user = await session.get(User, new_insp.user_id)
         complaint.assigned_inspector_id = new_insp.id
         complaint.status = ComplaintStatus.INSPECTION_ASSIGNED
         complaint.rework_reason = payload.reason.strip() if payload.reason else "Reassigned to another inspector."
         note = f"Inspection reassigned: {complaint.rework_reason}"
+        details = {
+            "inspector_id": str(new_insp.id),
+            "assignee_name": insp_user.name if insp_user else None,
+        }
 
     _record_transition(
         session,
@@ -573,6 +1123,7 @@ async def nodal_review_inspection(
         current_user,
         note,
         f"review_inspection_{payload.decision}",
+        details,
     )
     await session.commit()
     return await _serialize_complaint(session, complaint)
@@ -585,15 +1136,10 @@ async def nodal_assign_team(
     current_user: User = Depends(require_nodal_officer),
     session: AsyncSession = Depends(get_async_session),
 ):
-    nodal = await _get_officer_profile(session, current_user)
-    complaint = await session.get(Complaint, complaint_id)
-    if not complaint:
-        raise HTTPException(status_code=404, detail="Complaint not found.")
-    if complaint.department_id != nodal.department_id:
-        raise HTTPException(status_code=403, detail="Complaint belongs to another department.")
+    nodal, dept_id, complaint = await _require_complaint_for_nodal(session, current_user, complaint_id)
 
     team = await session.get(Team, payload.team_id)
-    if not team or not team.is_active or team.department_id != nodal.department_id:
+    if not team or not team.is_active or team.department_id != dept_id:
         raise HTTPException(status_code=400, detail="Selected field team is invalid for this department.")
 
     old_status = complaint.status.value
@@ -602,6 +1148,8 @@ async def nodal_assign_team(
         raise HTTPException(status_code=400, detail=f"Cannot dispatch field team from state '{old_status}'.")
 
     priority_suffix = _apply_assignment_priority(complaint, payload.priority) or ""
+    if nodal and not complaint.nodal_officer_id:
+        complaint.nodal_officer_id = nodal.id
     complaint.assigned_team_id = team.id
     complaint.status = ComplaintStatus.TEAM_ASSIGNED
     complaint.rework_reason = None
@@ -613,7 +1161,7 @@ async def nodal_assign_team(
         current_user,
         (payload.notes or f"Dispatched redressal work order to {team.name}.") + priority_suffix,
         "assign_team",
-        {"team_id": str(team.id), "priority": complaint.priority.value},
+        {"team_id": str(team.id), "assignee_name": team.name, "priority": complaint.priority.value},
     )
     await session.commit()
     return await _serialize_complaint(session, complaint)
@@ -626,15 +1174,10 @@ async def nodal_assign_verifier(
     current_user: User = Depends(require_nodal_officer),
     session: AsyncSession = Depends(get_async_session),
 ):
-    nodal = await _get_officer_profile(session, current_user)
-    complaint = await session.get(Complaint, complaint_id)
-    if not complaint:
-        raise HTTPException(status_code=404, detail="Complaint not found.")
-    if complaint.department_id != nodal.department_id:
-        raise HTTPException(status_code=403, detail="Complaint belongs to another department.")
+    _, dept_id, complaint = await _require_complaint_for_nodal(session, current_user, complaint_id)
 
     inspector = await session.get(Officer, payload.inspector_id)
-    if not inspector or inspector.department_id != nodal.department_id or inspector.officer_role != "inspection_officer":
+    if not inspector or inspector.department_id != dept_id or inspector.officer_role != "inspection_officer":
         raise HTTPException(status_code=400, detail="Invalid verification inspector.")
 
     old_status = complaint.status.value
@@ -642,6 +1185,7 @@ async def nodal_assign_verifier(
     if not is_valid_transition(old_status, new_status):
         raise HTTPException(status_code=400, detail=f"Cannot assign verification from state '{old_status}'.")
 
+    insp_user = await session.get(User, inspector.user_id)
     priority_suffix = _apply_assignment_priority(complaint, payload.priority) or ""
     complaint.verification_inspector_id = inspector.id
     complaint.status = ComplaintStatus.VERIFICATION_ASSIGNED
@@ -654,7 +1198,11 @@ async def nodal_assign_verifier(
         current_user,
         (payload.notes or "Assigned post-repair verification visit.") + priority_suffix,
         "assign_verifier",
-        {"verification_inspector_id": str(inspector.id), "priority": complaint.priority.value},
+        {
+            "verification_inspector_id": str(inspector.id),
+            "assignee_name": insp_user.name if insp_user else None,
+            "priority": complaint.priority.value,
+        },
     )
     await session.commit()
     return await _serialize_complaint(session, complaint)
@@ -667,17 +1215,13 @@ async def nodal_final_decision(
     current_user: User = Depends(require_nodal_officer),
     session: AsyncSession = Depends(get_async_session),
 ):
-    nodal = await _get_officer_profile(session, current_user)
-    complaint = await session.get(Complaint, complaint_id)
-    if not complaint:
-        raise HTTPException(status_code=404, detail="Complaint not found.")
-    if complaint.department_id != nodal.department_id:
-        raise HTTPException(status_code=403, detail="Complaint belongs to another department.")
+    _, dept_id, complaint = await _require_complaint_for_nodal(session, current_user, complaint_id)
 
     old_status = complaint.status.value
     if old_status != ComplaintStatus.VERIFICATION_SUBMITTED.value:
         raise HTTPException(status_code=400, detail="Post-repair verification proof must be submitted first.")
 
+    details: Optional[dict] = None
     if payload.decision == "approve":
         complaint.status = ComplaintStatus.RESOLVED
         complaint.resolved_at = datetime.now(timezone.utc)
@@ -693,18 +1237,24 @@ async def nodal_final_decision(
         if not payload.new_team_id:
             raise HTTPException(status_code=400, detail="new_team_id is required.")
         new_team = await session.get(Team, payload.new_team_id)
-        if not new_team or new_team.department_id != nodal.department_id:
+        if not new_team or new_team.department_id != dept_id:
             raise HTTPException(status_code=400, detail="Invalid replacement field team.")
         complaint.assigned_team_id = new_team.id
         complaint.status = ComplaintStatus.TEAM_ASSIGNED
         complaint.rework_reason = payload.reason.strip() if payload.reason else f"Reassigned to {new_team.name}."
         note = f"Redressal reassigned to {new_team.name}: {complaint.rework_reason}"
+        details = {"team_id": str(new_team.id), "assignee_name": new_team.name}
     else:
         if payload.new_inspector_id:
             new_insp = await session.get(Officer, payload.new_inspector_id)
-            if not new_insp or new_insp.department_id != nodal.department_id or new_insp.officer_role != "inspection_officer":
+            if not new_insp or new_insp.department_id != dept_id or new_insp.officer_role != "inspection_officer":
                 raise HTTPException(status_code=400, detail="Invalid replacement inspector.")
+            insp_user = await session.get(User, new_insp.user_id)
             complaint.verification_inspector_id = new_insp.id
+            details = {
+                "verification_inspector_id": str(new_insp.id),
+                "assignee_name": insp_user.name if insp_user else None,
+            }
         complaint.status = ComplaintStatus.VERIFICATION_ASSIGNED
         complaint.rework_reason = payload.reason.strip() if payload.reason else "Re-verification requested by Nodal Officer."
         note = f"Sent back for re-verification: {complaint.rework_reason}"
@@ -717,6 +1267,7 @@ async def nodal_final_decision(
         current_user,
         note,
         f"final_decision_{payload.decision}",
+        details,
     )
     await session.commit()
     return await _serialize_complaint(session, complaint)
@@ -730,6 +1281,7 @@ async def inspector_dashboard(
     session: AsyncSession = Depends(get_async_session),
 ):
     inspector = await _get_officer_profile(session, current_user)
+    dept = await session.get(Department, inspector.department_id)
     c_res = await session.execute(
         select(Complaint)
         .where(
@@ -738,14 +1290,23 @@ async def inspector_dashboard(
                 Complaint.verification_inspector_id == inspector.id,
             )
         )
-        .order_by(Complaint.updated_at.desc())
+        .order_by(Complaint.updated_at.desc(), Complaint.created_at.desc())
     )
     complaints = c_res.scalars().all()
-    items = [await _serialize_complaint(session, c) for c in complaints]
-    return {
-        "inspector_id": str(inspector.id),
-        "complaints": items,
+    items = await _serialize_complaints(session, complaints)
+    officer_meta = {
+        "id": str(inspector.id),
+        "user_id": str(current_user.id),
+        "name": current_user.name,
+        "email": current_user.email,
+        "employee_id": inspector.employee_id,
+        "officer_role": inspector.officer_role,
+        "designation": inspector.designation,
+        "department_id": str(inspector.department_id),
+        "department_name": dept.name if dept else None,
+        "jurisdiction_wards": inspector.jurisdiction_wards or [],
     }
+    return build_inspector_dashboard_payload(str(inspector.id), officer_meta, items)
 
 
 @router.post("/inspector/complaints/{complaint_id}/site-photos", status_code=status.HTTP_201_CREATED)
@@ -770,7 +1331,8 @@ async def inspector_upload_site_photos(
 
     is_verification = stage.strip().lower() == "final_verification"
     if is_verification:
-        if complaint.verification_inspector_id != inspector.id:
+        effective_verifier_id = complaint.verification_inspector_id or complaint.assigned_inspector_id
+        if effective_verifier_id != inspector.id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Task isolation violation: this verification is not assigned to you.",
@@ -855,7 +1417,7 @@ async def inspector_upload_site_photos(
         )
 
     await session.commit()
-    return await _serialize_complaint(session, complaint)
+    return await _build_upload_response(session, complaint, saved_media)
 
 
 @router.post("/inspector/complaints/{complaint_id}/submit-inspection")
@@ -953,7 +1515,8 @@ async def inspector_submit_verification(
     complaint = await session.get(Complaint, complaint_id)
     if not complaint:
         raise HTTPException(status_code=404, detail="Complaint not found.")
-    if complaint.verification_inspector_id != inspector.id:
+    effective_verifier_id = complaint.verification_inspector_id or complaint.assigned_inspector_id
+    if effective_verifier_id != inspector.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Task isolation violation: this verification is not assigned to you.",
@@ -976,7 +1539,14 @@ async def inspector_submit_verification(
 
     uploads = await _collect_proof_files(files, file)
     if not uploads:
-        raise HTTPException(status_code=400, detail="At least one geotagged verification photo is required.")
+        existing_res = await session.execute(
+            select(ComplaintMedia).where(
+                ComplaintMedia.complaint_id == complaint.id,
+                ComplaintMedia.media_type == MediaType.VERIFICATION_PHOTO,
+            )
+        )
+        if not existing_res.scalars().first():
+            raise HTTPException(status_code=400, detail="At least one geotagged verification photo is required.")
 
     lat, lng, acc, src = _validate_gps_metadata(latitude, longitude, gps_accuracy, gps_source, required=True)
     device_meta = f"Inspection Officer Post-Repair Verification | gps_source={src}" + (
@@ -1029,27 +1599,34 @@ async def team_dashboard(
         raise HTTPException(status_code=403, detail="Team Lead is not assigned to an active field team.")
 
     team = await session.get(Team, lead.team_id)
+    dept = await session.get(Department, team.department_id) if team else None
     c_res = await session.execute(
         select(Complaint)
         .where(Complaint.assigned_team_id == lead.team_id)
-        .order_by(Complaint.updated_at.desc())
+        .order_by(Complaint.updated_at.desc(), Complaint.created_at.desc())
     )
     complaints = c_res.scalars().all()
-    items = [await _serialize_complaint(session, c) for c in complaints]
-    return {
-        "team": {
+    items = await _serialize_complaints(session, complaints)
+    team_meta = (
+        {
             "id": str(team.id),
             "name": team.name,
             "code": team.code,
+            "department_id": str(team.department_id),
+            "department_name": dept.name if dept else None,
+            "daily_capacity": team.daily_capacity,
             "ward_coverage": team.ward_coverage or [],
-        } if team else None,
-        "complaints": items,
-    }
+        }
+        if team
+        else None
+    )
+    return build_team_dashboard_payload(team_meta, items)
 
 
 @router.post("/team/complaints/{complaint_id}/start-work")
 async def team_start_work(
     complaint_id: uuid.UUID,
+    payload: Optional[StartWorkRequest] = Body(default=None),
     current_user: User = Depends(require_team_lead),
     session: AsyncSession = Depends(get_async_session),
 ):
@@ -1069,13 +1646,14 @@ async def team_start_work(
         raise HTTPException(status_code=400, detail=f"Cannot start work from state '{old_status}'.")
 
     complaint.status = ComplaintStatus.WORK_IN_PROGRESS
+    start_notes = (payload.notes or "").strip() if payload else ""
     _record_transition(
         session,
         complaint,
         old_status,
         new_status,
         current_user,
-        "Field team mobilized on site and began redressal work.",
+        start_notes or "Field team mobilized on site and began redressal work.",
         "team_start_work",
     )
     await session.commit()
@@ -1146,16 +1724,19 @@ async def _handle_team_resolution_upload(
     device_meta = f"Field Team Lead Execution Desk | gps_source={src}" + (
         f" | accuracy={acc}m" if acc is not None else ""
     )
+    saved_media = []
     for upload in uploads:
-        await _save_proof_upload(
-            session,
-            complaint,
-            current_user,
-            MediaType.RESOLUTION_PHOTO,
-            upload,
-            lat,
-            lng,
-            device_meta,
+        saved_media.append(
+            await _save_proof_upload(
+                session,
+                complaint,
+                current_user,
+                MediaType.RESOLUTION_PHOTO,
+                upload,
+                lat,
+                lng,
+                device_meta,
+            )
         )
 
     old_status = complaint.status.value
@@ -1190,7 +1771,7 @@ async def _handle_team_resolution_upload(
                 )
             )
         await session.commit()
-        return await _serialize_complaint(session, complaint)
+        return await _build_upload_response(session, complaint, saved_media)
 
     target = (
         ComplaintStatus.VERIFICATION_ASSIGNED
@@ -1221,7 +1802,7 @@ async def _handle_team_resolution_upload(
         },
     )
     await session.commit()
-    return await _serialize_complaint(session, complaint)
+    return await _build_upload_response(session, complaint, saved_media)
 
 
 @router.post("/team/complaints/{complaint_id}/resolution-proof", status_code=status.HTTP_201_CREATED)

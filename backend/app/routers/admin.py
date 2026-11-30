@@ -211,7 +211,8 @@ async def list_all_complaints(
     session: AsyncSession = Depends(get_async_session),
 ):
     """List all complaints system-wide. Admin only."""
-    query = select(Complaint).order_by(Complaint.created_at.desc())
+    from ..models.orm.enums import MediaType
+    query = select(Complaint).options(selectinload(Complaint.media)).order_by(Complaint.created_at.desc())
 
     if status_filter:
         try:
@@ -239,6 +240,7 @@ async def list_all_complaints(
         "complaints": [
             {
                 "id": str(c.id),
+                "complaint_number": c.complaint_number,
                 "title": c.title,
                 "category": c.category,
                 "status": c.status.value,
@@ -249,6 +251,26 @@ async def list_all_complaints(
                 "user_id": str(c.citizen_id),
                 "citizen_id": str(c.citizen_id),
                 "department_id": str(c.department_id) if c.department_id else None,
+                "attachments": [
+                    f"/api/media/{m.id}"
+                    for m in (c.media or [])
+                    if m.media_type in (MediaType.PROOF_PHOTO, MediaType.ADDITIONAL_DOC)
+                ],
+                "inspection_images": [
+                    f"/api/media/{m.id}"
+                    for m in (c.media or [])
+                    if m.media_type == MediaType.INSPECTION_PHOTO
+                ],
+                "resolution_proof": [
+                    f"/api/media/{m.id}"
+                    for m in (c.media or [])
+                    if m.media_type == MediaType.RESOLUTION_PHOTO
+                ],
+                "verification_proof": [
+                    f"/api/media/{m.id}"
+                    for m in (c.media or [])
+                    if m.media_type == MediaType.VERIFICATION_PHOTO
+                ],
                 "created_at": c.created_at.isoformat() if c.created_at else None,
                 "updated_at": c.updated_at.isoformat() if c.updated_at else (c.created_at.isoformat() if c.created_at else None),
             }

@@ -57,6 +57,25 @@ interface ApiService {
     @POST("api/complaints/{id}/upvote")
     suspend fun upvoteComplaint(@Path("id") id: String): Response<UpvoteResponse>
 
+    @GET("api/complaints/{id}/comments")
+    suspend fun getComments(
+        @Path("id") id: String,
+        @Query("page") page: Int = 1,
+        @Query("page_size") pageSize: Int = 50,
+    ): Response<CommentListResponse>
+
+    @POST("api/complaints/{id}/comments")
+    suspend fun addComment(
+        @Path("id") id: String,
+        @Body body: CommentCreateRequest,
+    ): Response<CommentItem>
+
+    @DELETE("api/complaints/{id}/comments/{commentId}")
+    suspend fun deleteComment(
+        @Path("id") id: String,
+        @Path("commentId") commentId: String,
+    ): Response<DeleteCommentResponse>
+
     @POST("api/complaints/{id}/feedback")
     suspend fun submitFeedback(
         @Path("id") id: String,

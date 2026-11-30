@@ -4,8 +4,87 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { Camera, RefreshCw, X, MapPin, ShieldCheck, AlertCircle, Loader2 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
 
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+}
+
+function wrapTextLines(ctx, text, maxWidth, maxLines) {
+    const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [''];
+    const lines = [];
+    let current = '';
+
+    for (let i = 0; i < words.length; i += 1) {
+        const candidate = current ? `${current} ${words[i]}` : words[i];
+        if (ctx.measureText(candidate).width <= maxWidth) {
+            current = candidate;
+        } else {
+            if (current) lines.push(current);
+            current = words[i];
+            if (lines.length === maxLines - 1) {
+                const rest = [current, ...words.slice(i + 1)].join(' ');
+                let trimmed = rest;
+                while (trimmed.length > 3 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+                    trimmed = trimmed.slice(0, -1);
+                }
+                lines.push(trimmed === rest ? rest : `${trimmed}…`);
+                return lines;
+            }
+        }
+    }
+    if (current) lines.push(current);
+    return lines.slice(0, maxLines);
+}
+
+function latLngToTileInfo(lat, lng, zoom = 17) {
+    const n = 2 ** zoom;
+    const clampedLat = Math.max(-85, Math.min(85, lat));
+    const latRad = (clampedLat * Math.PI) / 180;
+    const exactX = ((lng + 180) / 360) * n;
+    const exactY = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+    const tileX = Math.max(0, Math.min(n - 1, Math.floor(exactX)));
+    const tileY = Math.max(0, Math.min(n - 1, Math.floor(exactY)));
+    return {
+        zoom,
+        tileX,
+        tileY,
+        fracX: exactX - tileX,
+        fracY: exactY - tileY,
+    };
+}
+
+function formatGpsCameraTimestamp() {
+    const now = new Date();
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const yy = String(now.getFullYear()).slice(-2);
+    const hours24 = now.getHours();
+    const ampm = hours24 >= 12 ? 'PM' : 'AM';
+    const hh = String(hours24 % 12 || 12).padStart(2, '0');
+    const min = String(now.getMinutes()).padStart(2, '0');
+
+    // getTimezoneOffset returns minutes behind UTC (e.g. -330 for IST +05:30)
+    const offsetMin = -now.getTimezoneOffset();
+    const sign = offsetMin >= 0 ? '+' : '-';
+    const absMin = Math.abs(offsetMin);
+    const tzH = String(Math.floor(absMin / 60)).padStart(2, '0');
+    const tzM = String(absMin % 60).padStart(2, '0');
+    return `${dd}/${mm}/${yy} ${hh}:${min} ${ampm} GMT ${sign}${tzH}:${tzM}`;
+}
+
 /**
- * GeotaggedCameraCapture — Direct in-app live camera capture with GPS watermark burn-in.
+ * GeotaggedCameraCapture — Direct in-app live camera capture with GPS Map Camera watermark burn-in.
  * Enforces authentic live evidence capture (no device gallery/file picker).
  */
 export default function GeotaggedCameraCapture({
@@ -81,6 +160,34 @@ export default function GeotaggedCameraCapture({
         };
     }, [cameraOpen, facingMode, startStream, stopStream]);
 
+    const loadImageWithTimeout = (src, timeoutMs = 2400) =>
+        new Promise((resolve) => {
+            let settled = false;
+            const img = new window.Image();
+            img.crossOrigin = 'anonymous';
+            const timer = setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    resolve(null);
+                }
+            }, timeoutMs);
+            img.onload = () => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(img);
+                }
+            };
+            img.onerror = () => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(null);
+                }
+            };
+            img.src = src;
+        });
+
     const stampAndDeliver = useCallback(
         async (drawSource, width, height, activeCoords) => {
             const canvas = document.createElement('canvas');
@@ -92,43 +199,276 @@ export default function GeotaggedCameraCapture({
             const ctx = canvas.getContext('2d');
             ctx.drawImage(drawSource, 0, 0, canvas.width, canvas.height);
 
-            // Burn high-contrast Samadhan Setu verified geotag footer strip
-            const barH = Math.max(66, Math.round(canvas.height * 0.11));
-            ctx.fillStyle = 'rgba(5, 4, 3, 0.84)';
-            ctx.fillRect(0, canvas.height - barH, canvas.width, barH);
+            const lat = activeCoords?.lat ?? null;
+            const lng = activeCoords?.lng ?? null;
+            const hasCoords = lat !== null && lng !== null;
 
-            // Saffron top hairline accent
-            ctx.fillStyle = '#FF9442';
-            ctx.fillRect(0, canvas.height - barH, canvas.width, 3);
+            // Fetch satellite map tile & reverse-geocoded place in parallel (bounded 2.4s timeout)
+            const googleKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_KEY;
 
-            const padX = Math.max(16, Math.round(canvas.width * 0.024));
-            const titleSize = Math.max(13, Math.round(barH * 0.24));
-            const metaSize = Math.max(11, Math.round(barH * 0.21));
-            const nowText = new Date().toLocaleString('en-IN', {
-                day: '2-digit',
-                month: 'short',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-                hour12: false,
-            });
+            const mapPromise = (async () => {
+                if (!hasCoords) return { img: null, source: 'fallback', tileInfo: null };
+                if (googleKey) {
+                    const gUrl =
+                        `https://maps.googleapis.com/maps/api/staticmap` +
+                        `?center=${lat},${lng}&zoom=17&size=240x240&maptype=satellite&key=${googleKey}`;
+                    const img = await loadImageWithTimeout(gUrl, 2400);
+                    if (img) return { img, source: 'google', tileInfo: null };
+                }
+                const info = latLngToTileInfo(lat, lng, 17);
+                const esriUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${info.zoom}/${info.tileY}/${info.tileX}`;
+                const esriImg = await loadImageWithTimeout(esriUrl, 2400);
+                if (esriImg) return { img: esriImg, source: 'esri', tileInfo: info };
+                return { img: null, source: 'fallback', tileInfo: null };
+            })();
 
-            const latText =
-                activeCoords?.lat != null && activeCoords?.lng != null
-                    ? `GPS ${activeCoords.lat.toFixed(6)}, ${activeCoords.lng.toFixed(6)}${
-                          activeCoords.accuracy ? ` (±${activeCoords.accuracy}m)` : ''
-                      }`
-                    : 'GPS Pending · Manual Address Verified';
+            const geoPromise = (async () => {
+                if (!hasCoords) {
+                    return {
+                        cityLine: 'Location Pending',
+                        addrLine: 'GPS coordinates unavailable',
+                    };
+                }
+                const coordStr = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+                if (googleKey) {
+                    try {
+                        const ctrl = new AbortController();
+                        const tm = setTimeout(() => ctrl.abort(), 2400);
+                        const geoRes = await fetch(
+                            `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${googleKey}`,
+                            { signal: ctrl.signal }
+                        );
+                        clearTimeout(tm);
+                        const geoData = await geoRes.json();
+                        if (geoData.status === 'OK' && geoData.results?.length > 0) {
+                            const result = geoData.results[0];
+                            const comps = result.address_components || [];
+                            const getComp = (type) => comps.find((c) => c.types.includes(type))?.long_name || '';
+                            const city = getComp('locality') || getComp('administrative_area_level_2');
+                            const state = getComp('administrative_area_level_1');
+                            const country = getComp('country');
+                            const cityLine = [city, state, country].filter(Boolean).join(', ') || 'Location Verified';
+                            return { cityLine, addrLine: result.formatted_address || coordStr };
+                        }
+                    } catch {
+                        // Fall through to Nominatim
+                    }
+                }
+                try {
+                    const ctrl = new AbortController();
+                    const tm = setTimeout(() => ctrl.abort(), 2400);
+                    const nomRes = await fetch(
+                        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=en`,
+                        { signal: ctrl.signal }
+                    );
+                    clearTimeout(tm);
+                    if (nomRes.ok) {
+                        const data = await nomRes.json();
+                        const a = data.address || {};
+                        const city = a.city || a.town || a.village || a.suburb || a.city_district || a.state_district;
+                        const state = a.state;
+                        const country = a.country;
+                        const cityLine = [city, state, country]
+                            .filter((v, idx, arr) => v && arr.indexOf(v) === idx)
+                            .join(', ') || 'GPS Location Verified';
+                        return { cityLine, addrLine: data.display_name || coordStr };
+                    }
+                } catch {
+                    // Offline or blocked — keep numeric coordinates fallback
+                }
+                return { cityLine: 'GPS Location Verified', addrLine: `Coordinates: ${coordStr}` };
+            })();
 
-            ctx.fillStyle = '#FF9442';
-            ctx.font = `700 ${titleSize}px system-ui, -apple-system, sans-serif`;
-            ctx.fillText('SAMADHAN SETU · LIVE GEOTAGGED EVIDENCE', padX, canvas.height - barH + titleSize + 10);
+            const [mapData, place] = await Promise.all([mapPromise, geoPromise]);
 
-            ctx.fillStyle = '#F5EFE6';
-            ctx.font = `600 ${metaSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-            ctx.fillText(`${latText}  |  ${nowText}`, padX, canvas.height - Math.max(12, Math.round(barH * 0.22)));
+            // ── Layout matching GPS Map Camera reference image ────────────────────
+            const shortSide = Math.min(canvas.width, canvas.height);
+            const margin = Math.max(8, Math.round(shortSide * 0.016));
+            const gap = Math.max(6, Math.round(shortSide * 0.012));
+            const radius = Math.max(6, Math.round(shortSide * 0.014));
 
+            const cityFontSize = Math.max(15, Math.min(34, Math.round(shortSide * 0.036)));
+            const addrFontSize = Math.max(11, Math.min(23, Math.round(shortSide * 0.024)));
+            const metaFontSize = Math.max(12, Math.min(24, Math.round(shortSide * 0.025)));
+            const badgeFontSize = Math.max(11, Math.min(22, Math.round(shortSide * 0.025)));
+
+            const mapW = Math.max(92, Math.min(260, Math.round(canvas.width * 0.21)));
+            const cardX = margin + mapW + gap;
+            const cardW = Math.max(140, canvas.width - cardX - margin);
+            const cardPadX = Math.max(10, Math.round(cardW * 0.025));
+            const cardPadY = Math.max(8, Math.round(shortSide * 0.016));
+            const innerW = Math.max(60, cardW - cardPadX * 2);
+
+            ctx.font = `400 ${addrFontSize}px system-ui, -apple-system, sans-serif`;
+            const addrLines = wrapTextLines(ctx, place.addrLine, innerW, 2);
+
+            const cityLineH = Math.round(cityFontSize * 1.25);
+            const addrLineH = Math.round(addrFontSize * 1.25);
+            const metaLineH = Math.round(metaFontSize * 1.25);
+            const lineGap = Math.max(3, Math.round(shortSide * 0.005));
+
+            const cardH =
+                cardPadY * 2 +
+                cityLineH +
+                lineGap +
+                addrLines.length * addrLineH +
+                lineGap * 1.4 +
+                metaLineH * 3 +
+                lineGap * 2.2;
+
+            const barTop = canvas.height - margin - cardH;
+
+            // 1. Bottom-left mini satellite map thumbnail
+            ctx.save();
+            drawRoundedRectPath(ctx, margin, barTop, mapW, cardH, Math.max(4, radius * 0.6));
+            ctx.clip();
+
+            if (mapData.img) {
+                ctx.drawImage(mapData.img, margin, barTop, mapW, cardH);
+            } else {
+                // Procedural satellite terrain fallback
+                ctx.fillStyle = '#2a3630';
+                ctx.fillRect(margin, barTop, mapW, cardH);
+                ctx.fillStyle = '#424b44';
+                ctx.fillRect(margin + mapW * 0.08, barTop + cardH * 0.08, mapW * 0.36, cardH * 0.34);
+                ctx.fillRect(margin + mapW * 0.56, barTop + cardH * 0.12, mapW * 0.36, cardH * 0.36);
+                ctx.fillRect(margin + mapW * 0.10, barTop + cardH * 0.56, mapW * 0.35, cardH * 0.32);
+                ctx.fillStyle = '#224830';
+                ctx.fillRect(margin + mapW * 0.54, barTop + cardH * 0.58, mapW * 0.38, cardH * 0.34);
+                ctx.strokeStyle = '#70767e';
+                ctx.lineWidth = Math.max(2, Math.round(mapW * 0.045));
+                ctx.beginPath();
+                ctx.moveTo(margin, barTop + cardH * 0.49);
+                ctx.lineTo(margin + mapW, barTop + cardH * 0.52);
+                ctx.moveTo(margin + mapW * 0.5, barTop);
+                ctx.lineTo(margin + mapW * 0.49, barTop + cardH);
+                ctx.stroke();
+            }
+
+            // Red Google-Maps-style pin centered in the mini-map
+            const pinX = margin + mapW / 2;
+            const pinY = barTop + cardH / 2;
+            const pinR = Math.max(6, Math.min(14, Math.round(Math.min(mapW, cardH) * 0.12)));
+
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+            ctx.beginPath();
+            ctx.ellipse(pinX, pinY + pinR * 1.35, pinR * 0.65, pinR * 0.25, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            const headY = pinY - pinR * 0.35;
+            ctx.fillStyle = '#E53935';
+            ctx.beginPath();
+            ctx.arc(pinX, headY, pinR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(pinX - pinR * 0.85, headY + pinR * 0.45);
+            ctx.lineTo(pinX, pinY + pinR * 1.3);
+            ctx.lineTo(pinX + pinR * 0.85, headY + pinR * 0.45);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.fillStyle = '#781414';
+            ctx.beginPath();
+            ctx.arc(pinX, headY, pinR * 0.36, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Subtle attribution badge in bottom-left of mini-map
+            const attrSize = Math.max(9, Math.min(15, Math.round(cardH * 0.12)));
+            ctx.font = `700 ${attrSize}px system-ui, -apple-system, sans-serif`;
+            ctx.fillStyle = 'rgba(0,0,0,0.65)';
+            ctx.fillText(mapData.source === 'google' ? 'Google' : mapData.source === 'esri' ? 'Satellite' : 'GPS Map', margin + 6, barTop + cardH - 5);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillText(mapData.source === 'google' ? 'Google' : mapData.source === 'esri' ? 'Satellite' : 'GPS Map', margin + 5, barTop + cardH - 6);
+            ctx.restore();
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+            ctx.lineWidth = 1.5;
+            drawRoundedRectPath(ctx, margin, barTop, mapW, cardH, Math.max(4, radius * 0.6));
+            ctx.stroke();
+
+            // 2. Dark translucent info card to the right of mini-map
+            ctx.fillStyle = 'rgba(16, 18, 22, 0.72)';
+            drawRoundedRectPath(ctx, cardX, barTop, cardW, cardH, radius);
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+            ctx.lineWidth = 1.2;
+            drawRoundedRectPath(ctx, cardX, barTop, cardW, cardH, radius);
+            ctx.stroke();
+
+            ctx.textBaseline = 'top';
+            let curY = barTop + cardPadY;
+
+            // Line 1: City, State, Country
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = `700 ${cityFontSize}px system-ui, -apple-system, sans-serif`;
+            let cityDisplay = place.cityLine;
+            while (cityDisplay.length > 4 && ctx.measureText(cityDisplay).width > innerW) {
+                cityDisplay = `${cityDisplay.slice(0, -4)}…`;
+            }
+            ctx.fillText(cityDisplay, cardX + cardPadX, curY);
+            curY += cityLineH + lineGap;
+
+            // Line 2: Full formatted address (1-2 lines)
+            ctx.fillStyle = '#F2F4F8';
+            ctx.font = `400 ${addrFontSize}px system-ui, -apple-system, sans-serif`;
+            for (const line of addrLines) {
+                ctx.fillText(line, cardX + cardPadX, curY);
+                curY += addrLineH;
+            }
+            curY += lineGap * 1.4;
+
+            // Lines 3-5: Lat, Long, Timestamp
+            const accSuffix = activeCoords?.accuracy ? ` (±${Math.round(activeCoords.accuracy)}m)` : '';
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = `400 ${metaFontSize}px system-ui, -apple-system, sans-serif`;
+            ctx.fillText(hasCoords ? `Lat ${lat.toFixed(6)}°` : 'Lat Unavailable', cardX + cardPadX, curY);
+            curY += metaLineH + lineGap;
+
+            ctx.fillText(hasCoords ? `Long ${lng.toFixed(6)}°${accSuffix}` : 'Long Unavailable', cardX + cardPadX, curY);
+            curY += metaLineH + lineGap;
+
+            ctx.fillStyle = '#E5E7EB';
+            ctx.fillText(formatGpsCameraTimestamp(), cardX + cardPadX, curY);
+
+            // 3. Top-right "GPS Map Camera" pill badge above the dark card
+            const brandText = 'GPS Map Camera';
+            ctx.font = `700 ${badgeFontSize}px system-ui, -apple-system, sans-serif`;
+            const brandW = ctx.measureText(brandText).width;
+            const iconSize = Math.round(badgeFontSize * 1.15);
+            const pillPadX = Math.round(badgeFontSize * 0.65);
+            const pillPadY = Math.round(badgeFontSize * 0.32);
+            const iconGap = Math.round(badgeFontSize * 0.45);
+            const pillW = pillPadX * 2 + iconSize + iconGap + brandW;
+            const pillH = pillPadY * 2 + Math.round(badgeFontSize * 1.15);
+            const pillGap = Math.max(5, Math.round(shortSide * 0.01));
+            const pillX = canvas.width - margin - pillW;
+            const pillY = barTop - pillGap - pillH;
+
+            ctx.fillStyle = 'rgba(16, 18, 24, 0.74)';
+            drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, Math.max(5, radius * 0.7));
+            ctx.fill();
+
+            // Blue-gold camera badge icon inside pill
+            const ix = pillX + pillPadX;
+            const iy = pillY + (pillH - iconSize) / 2;
+            ctx.fillStyle = '#2563EB';
+            drawRoundedRectPath(ctx, ix, iy, iconSize, iconSize, Math.round(iconSize * 0.22));
+            ctx.fill();
+            ctx.fillStyle = '#FACC15';
+            ctx.beginPath();
+            ctx.arc(ix + iconSize / 2, iy + iconSize / 2, iconSize * 0.30, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#0F172A';
+            ctx.beginPath();
+            ctx.arc(ix + iconSize / 2, iy + iconSize / 2, iconSize * 0.16, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(brandText, ix + iconSize + iconGap, pillY + pillH / 2 + 0.5);
+
+            // ── Produce JPEG output ───────────────────────────────────────────────
             const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
             if (!blob) return;
 
@@ -140,8 +480,8 @@ export default function GeotaggedCameraCapture({
                 url,
                 file,
                 geotag:
-                    activeCoords?.lat != null && activeCoords?.lng != null
-                        ? { lat: activeCoords.lat, lng: activeCoords.lng, accuracy: activeCoords.accuracy ?? null }
+                    hasCoords
+                        ? { lat, lng, accuracy: activeCoords.accuracy ?? null }
                         : null,
                 capturedAt: new Date().toISOString(),
             });
@@ -311,7 +651,7 @@ export default function GeotaggedCameraCapture({
 
                         {/* Live GPS Overlay Strip Preview */}
                         {!cameraError && !starting && (
-                            <div className="absolute bottom-3 left-3 right-3 rounded-lg bg-black/75 border border-orange-400/40 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-white">
+                            <div className="absolute bottom-3 left-3 right-3 rounded-lg bg-black/75 border border-white/25 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-white">
                                 <span className="inline-flex items-center gap-1.5 font-mono tabular-nums truncate">
                                     <MapPin size={13} style={{ color: '#FF9442' }} className="shrink-0" />
                                     {coordinates?.lat != null && coordinates?.lng != null
@@ -319,7 +659,7 @@ export default function GeotaggedCameraCapture({
                                         : t('gps_manual_fallback_short')}
                                 </span>
                                 <span className="text-[10px] font-semibold shrink-0" style={{ color: '#34D399' }}>
-                                    {t('verified_live_tag')}
+                                    GPS Map Camera
                                 </span>
                             </div>
                         )}

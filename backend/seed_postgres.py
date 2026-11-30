@@ -159,6 +159,25 @@ async def _ensure_workflow_demo_roster(session, pwd: str) -> None:
         print(f"✓ Synced multi-role roster (+{created_users} users, +{created_officers} officers)")
 
 
+def _ensure_demo_proof_file() -> None:
+    """Ensure the seeded demo proof JPEG exists on disk when seeded DB rows reference it."""
+    proof_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads", "proofs", "2026", "10")
+    os.makedirs(proof_dir, exist_ok=True)
+    proof_file_path = os.path.join(proof_dir, "pothole_dadar_proof.jpg")
+    if not os.path.exists(proof_file_path):
+        try:
+            from PIL import Image, ImageDraw
+            img = Image.new("RGB", (640, 480), color=(70, 76, 84))
+            d = ImageDraw.Draw(img)
+            d.rectangle([140, 150, 500, 340], fill=(45, 48, 54), outline=(255, 148, 66), width=4)
+            d.text((40, 40), "Sample Pothole Evidence - Dadar (SS-2026-001001)", fill=(255, 255, 255))
+            d.text((40, 430), "Lat 19.017800°  Long 72.847800°  Ward 12 - Dadar", fill=(240, 240, 240))
+            img.save(proof_file_path, "JPEG")
+        except Exception:
+            with open(proof_file_path, "wb") as pf:
+                pf.write(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00`\x00`\x00\x00\xff\xdb\x00C\x00\xff\xd9")
+
+
 async def seed_data():
     from app.config import settings
     env = (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or settings.ENVIRONMENT or "development").lower()
@@ -176,6 +195,7 @@ async def seed_data():
         res = await session.execute(select(User).where(User.email == "admin@samadhan.gov.in"))
         if res.scalars().first():
             await _ensure_workflow_demo_roster(session, pwd)
+            _ensure_demo_proof_file()
             print("Database already seeded; verified all multi-role demo accounts.")
             return
 
@@ -687,19 +707,7 @@ async def seed_data():
         session.add_all([t1, t2])
 
         # Ensure synthetic proof image exists on disk (L-12 fix)
-        proof_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads", "proofs", "2026", "10")
-        os.makedirs(proof_dir, exist_ok=True)
-        proof_file_path = os.path.join(proof_dir, "pothole_dadar_proof.jpg")
-        if not os.path.exists(proof_file_path):
-            try:
-                from PIL import Image, ImageDraw
-                img = Image.new("RGB", (640, 480), color=(100, 100, 100))
-                d = ImageDraw.Draw(img)
-                d.text((40, 40), "Sample Pothole Evidence - Dadar", fill=(255, 255, 255))
-                img.save(proof_file_path, "JPEG")
-            except Exception:
-                with open(proof_file_path, "wb") as pf:
-                    pf.write(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00`\x00`\x00\x00\xff\xdb\x00C\x00\xff\xd9")
+        _ensure_demo_proof_file()
 
         # Proof Media with GPS metadata (matching Mobile App requirement!)
         media1 = ComplaintMedia(

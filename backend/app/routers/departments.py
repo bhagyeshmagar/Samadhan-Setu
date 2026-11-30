@@ -101,6 +101,7 @@ def _complaint_to_response(c: Complaint) -> ComplaintResponse:
 
     proof_images = []
     inspection_images = []
+    verification_images = []
     attachments = []
     if getattr(c, "media", None):
         for m in c.media:
@@ -109,11 +110,14 @@ def _complaint_to_response(c: Complaint) -> ComplaintResponse:
                 proof_images.append(url)
             elif m.media_type == MediaType.INSPECTION_PHOTO:
                 inspection_images.append(url)
+            elif m.media_type == MediaType.VERIFICATION_PHOTO:
+                verification_images.append(url)
             else:
                 attachments.append(url)
 
     return ComplaintResponse(
         id=str(c.id),
+        complaint_number=c.complaint_number,
         user_id=str(c.citizen_id),
         user=user_dict,
         title=c.title,
@@ -133,8 +137,12 @@ def _complaint_to_response(c: Complaint) -> ComplaintResponse:
         department_id=str(c.department_id) if c.department_id else None,
         assigned_officer_id=str(c.assigned_officer_id) if c.assigned_officer_id else None,
         upvotes=c.vote_count,
+        comment_count=getattr(c, "comment_count", 0) or 0,
         attachments=attachments,
+        citizen_evidence=attachments,
+        inspection_images=inspection_images,
         resolution_proof=proof_images,
+        verification_proof=verification_images,
         resolution_remarks=c.resolution_remarks,
         citizen_rating=c.citizen_rating,
         created_at=c.created_at,
@@ -575,6 +583,7 @@ def _complaint_to_task(c: Complaint, dept_name: str = "") -> dict:
     }
     proof_images = []
     inspection_images = []
+    verification_images = []
     attachments = []
     if getattr(c, "media", None):
         for m in c.media:
@@ -588,6 +597,8 @@ def _complaint_to_task(c: Complaint, dept_name: str = "") -> dict:
             }
             if m.media_type == MediaType.INSPECTION_PHOTO:
                 inspection_images.append(url)
+            elif m.media_type == MediaType.VERIFICATION_PHOTO:
+                verification_images.append(url)
             elif m.media_type == MediaType.RESOLUTION_PHOTO and "inspection" not in (url or "").lower():
                 proof_images.append(url)
             else:
@@ -611,6 +622,7 @@ def _complaint_to_task(c: Complaint, dept_name: str = "") -> dict:
         "proof_images": proof_images,
         "resolution_proof": proof_images,
         "inspection_images": inspection_images,
+        "verification_proof": verification_images,
         "citizen_evidence": [a["url"] for a in attachments],
         "attachments": attachments,
     }

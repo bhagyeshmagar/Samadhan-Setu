@@ -1,7 +1,6 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
 import { authAPI } from '@/lib/api';
@@ -16,9 +15,19 @@ export default function LoginPage() {
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
 
-    const { login } = useAuth();
+    const { user, loading: authLoading, sessionSynced, login } = useAuth();
     const { t } = useLanguage();
-    const router = useRouter();
+
+    useEffect(() => {
+        if (authLoading || !sessionSynced || !user?.role || typeof window === 'undefined') {
+            return;
+        }
+        const nextParam = new URLSearchParams(window.location.search).get('next');
+        if (!nextParam) {
+            return;
+        }
+        window.location.replace(getPostLoginDestination(user.role, nextParam));
+    }, [authLoading, sessionSynced, user]);
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -33,7 +42,7 @@ export default function LoginPage() {
                 response = await authAPI.register({ email, password, name, role: 'citizen' });
             }
 
-            login(response.user, response.access_token);
+            await login(response.user, response.access_token);
 
             const role = response.user.role;
             const params =
@@ -42,7 +51,7 @@ export default function LoginPage() {
                     : null;
             const nextParam = params?.get('next') || null;
             const destination = getPostLoginDestination(role, nextParam);
-            router.push(destination);
+            window.location.assign(destination);
         } catch (err) {
             setError(err.message || t('auth_failed'));
         } finally {

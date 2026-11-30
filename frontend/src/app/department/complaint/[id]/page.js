@@ -5,7 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
-import { departmentAPI, complaintsAPI } from '@/lib/api';
+import { departmentAPI, complaintsAPI, getImageUrl } from '@/lib/api';
 import Badge from '@/components/Badge';
 import DeadlineTimer from '@/components/DeadlineTimer';
 import AppellateAdjudicationModal from '@/components/AppellateAdjudicationModal';
@@ -15,7 +15,6 @@ import {
     Calendar, Activity, ChevronRight, CheckCircle2, Brain
 } from 'lucide-react';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
 const MAX_PROOF_FILES = 5;
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // backend limit is 5 MB
 
@@ -32,16 +31,6 @@ const STATUS_OPTIONS = [
     { value: 'escalated', label: 'Escalated / अग्रसारित' },
     { value: 'rejected', label: 'Rejected / निरस्त' },
 ];
-
-// Securely load media from API endpoint
-const getImageUrl = (img) => {
-    const raw = typeof img === 'string' ? img : (img?.url || img?.path);
-    if (!raw) return '';
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
-    if (raw.startsWith('/api/')) return `${API_BASE}${raw}`;
-    if (raw.startsWith('/uploads/')) return `${API_BASE}${raw}`;
-    return `${API_BASE}/api/media/${raw.replace(/^\//, '')}`;
-};
 
 export default function HandleComplaint() {
     const params = useParams();
@@ -600,7 +589,10 @@ export default function HandleComplaint() {
                     {/* Before / After Visual Verification Card (BUG-10) */}
                     {(() => {
                         const beforeImgs = complaint.inspection_images || [];
-                        const afterImgs = complaint.resolution_proof || complaint.proof_images || [];
+                        const afterImgs = [
+                            ...(complaint.resolution_proof || complaint.proof_images || []),
+                            ...(complaint.verification_proof || []),
+                        ];
                         if (beforeImgs.length === 0 && afterImgs.length === 0) return null;
                         return (
                             <div className="gov-section border-t-4 border-t-cyan-600 bg-cyan-50/10">

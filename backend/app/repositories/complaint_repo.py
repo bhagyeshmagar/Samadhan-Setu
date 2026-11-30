@@ -532,18 +532,29 @@ class ComplaintRepository:
         return entry
 
     async def upvote(self, complaint_id: uuid.UUID, user_id: uuid.UUID, vote_type: VoteType = VoteType.UPVOTE) -> Tuple[bool, int]:
-        """Vote on a complaint, atomically incrementing denormalized vote_count via RETURNING (L-07 fix)."""
-        # Check existing vote
+        """Toggle vote on a complaint. Returns (was_added, new_count). was_added=True means vote added, False means vote removed."""
         existing = await self.session.execute(
             select(ComplaintVote).where(
                 ComplaintVote.complaint_id == complaint_id,
                 ComplaintVote.user_id == user_id,
             )
         )
-        if existing.scalar_one_or_none():
-            c_val = (await self.session.execute(select(Complaint.vote_count).where(Complaint.id == complaint_id))).scalar_one_or_none() or 0
-            return False, c_val
+        existing_vote = existing.scalar_one_or_none()
 
+        if existing_vote:
+            # Toggle off — remove the vote
+            await self.session.delete(existing_vote)
+            res = await self.session.execute(
+                update(Complaint)
+                .where(Complaint.id == complaint_id)
+                .values(vote_count=func.greatest(Complaint.vote_count - 1, 0))
+                .returning(Complaint.vote_count)
+            )
+            new_count = res.scalar_one()
+            await self.session.flush()
+            return False, new_count  # False = vote was removed
+
+        # Add vote
         vote = ComplaintVote(
             id=uuid.uuid4(),
             complaint_id=complaint_id,
@@ -559,4 +570,4 @@ class ComplaintRepository:
         )
         new_count = res.scalar_one()
         await self.session.flush()
-        return True, new_count
+        return True, new_count  # True = vote was added

@@ -68,11 +68,14 @@ def extract_token_from_request(request: Request, header_token: Optional[str] = N
     if auth_header and auth_header.startswith("Bearer "):
         return auth_header[7:].strip()
 
+    query_token = request.query_params.get("token")
+    if query_token and query_token.strip() and request.url.path.startswith("/api/media/"):
+        return query_token.strip()
+
     cookie_token = request.cookies.get("access_token")
     if cookie_token and cookie_token.strip():
         return cookie_token.strip()
 
-    query_token = request.query_params.get("token")
     if query_token and query_token.strip():
         return query_token.strip()
 

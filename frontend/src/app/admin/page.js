@@ -5,13 +5,13 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
-import { adminAPI, aiAPI } from '@/lib/api';
+import { adminAPI, aiAPI, getImageUrl } from '@/lib/api';
 import { useAIServices } from '@/hooks/useAIServices';
 import DeadlineTimer from '@/components/DeadlineTimer';
 import {
     BarChart3, AlertTriangle, CheckCircle, Loader2,
     Sparkles, Activity, Cpu, ShieldCheck, RefreshCw,
-    ChevronRight, TrendingUp, Users, Clock, CheckCircle2
+    ChevronRight, TrendingUp, Users, Clock, CheckCircle2, ZoomIn, X
 } from 'lucide-react';
 
 /* ── Small helper: model status badge ── */
@@ -55,6 +55,7 @@ export default function AdminDashboard() {
     const [modelHealth, setModelHealth] = useState(null);
     const [overrideStats, setOverrideStats] = useState(null);
     const [recentComplaints, setRecentComplaints] = useState([]);
+    const [zoomedProofUrl, setZoomedProofUrl] = useState(null);
     const [slaSweepResult, setSlaSweepResult] = useState(null);
     const [runningSweep, setRunningSweep] = useState(false);
 
@@ -394,6 +395,38 @@ export default function AdminDashboard() {
                                             resolvedAt={c.resolved_at}
                                             showProgressBar={true}
                                         />
+                                        {(() => {
+                                            const imgs = [
+                                                ...(c.attachments || []),
+                                                ...(c.inspection_images || []),
+                                                ...(c.resolution_proof || []),
+                                                ...(c.verification_proof || []),
+                                            ].filter(Boolean);
+                                            if (imgs.length === 0) return null;
+                                            return (
+                                                <div className="mt-2.5 flex flex-wrap gap-2">
+                                                    {imgs.slice(0, 4).map((url, idx) => (
+                                                        <button
+                                                            key={idx}
+                                                            type="button"
+                                                            onClick={() => setZoomedProofUrl(url)}
+                                                            className="relative w-14 h-12 rounded border overflow-hidden group cursor-pointer"
+                                                            style={{ borderColor: 'var(--border)' }}
+                                                        >
+                                                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                            <img
+                                                                src={getImageUrl(url)}
+                                                                alt={`Complaint proof ${idx + 1}`}
+                                                                className="w-full h-full object-cover"
+                                                            />
+                                                            <span className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-black/70 text-white opacity-80 group-hover:opacity-100">
+                                                                <ZoomIn size={9} />
+                                                            </span>
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            );
+                                        })()}
                                     </div>
                                 );
                             })}
@@ -541,6 +574,31 @@ export default function AdminDashboard() {
                             </div>
                         </Section>
                     )}
+                </div>
+            )}
+
+            {zoomedProofUrl && (
+                <div
+                    className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-6"
+                    onClick={() => setZoomedProofUrl(null)}
+                >
+                    <div className="max-w-3xl w-full space-y-2" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex justify-end">
+                            <button
+                                type="button"
+                                onClick={() => setZoomedProofUrl(null)}
+                                className="p-1.5 rounded bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                            src={getImageUrl(zoomedProofUrl)}
+                            alt="Complaint evidence"
+                            className="w-full max-h-[78vh] object-contain rounded-lg border border-white/20 bg-black"
+                        />
+                    </div>
                 </div>
             )}
         </div>

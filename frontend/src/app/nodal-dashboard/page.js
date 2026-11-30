@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
-import { workflowAPI, adminAPI } from '@/lib/api';
+import { workflowAPI, adminAPI, getImageUrl } from '@/lib/api';
 import Badge from '@/components/Badge';
 import DeadlineTimer from '@/components/DeadlineTimer';
 import WorkflowStepper from '@/components/WorkflowStepper';
@@ -26,6 +26,8 @@ import {
     AlertTriangle,
     Loader2,
     Building2,
+    ZoomIn,
+    X,
 } from 'lucide-react';
 
 function NodalOfficerDashboard() {
@@ -43,6 +45,7 @@ function NodalOfficerDashboard() {
     const [comparisonState, setComparisonState] = useState(null); // { complaint, mode }
     const [assignModal, setAssignModal] = useState(null); // { type: 'inspector' | 'team' | 'verifier', complaint }
     const [historyComplaint, setHistoryComplaint] = useState(null);
+    const [zoomedProof, setZoomedProof] = useState(null);
     const [actionBusy, setActionBusy] = useState(false);
 
     const isAdmin = user && ['admin', 'super_admin'].includes(user.role);
@@ -416,6 +419,45 @@ function NodalOfficerDashboard() {
 
                                     <WorkflowStepper status={c.status} compact />
 
+                                    {/* Inline Proof Gallery Strip */}
+                                    {(c.proof_records || []).length > 0 && (
+                                        <div className="pt-2 flex flex-wrap gap-2">
+                                            {(c.proof_records || []).slice(0, 6).map((proof, idx) => {
+                                                const stageLabelMap = {
+                                                    citizen_proof: 'Citizen',
+                                                    initial_inspection: 'Inspection',
+                                                    team_resolution: 'Resolution',
+                                                    final_verification: 'Verification',
+                                                };
+                                                const stageLabel = stageLabelMap[proof.stage] || 'Proof';
+                                                return (
+                                                    <button
+                                                        key={proof.id || `${proof.url}-${idx}`}
+                                                        type="button"
+                                                        onClick={() => setZoomedProof(proof)}
+                                                        className="relative w-24 h-20 rounded-md border overflow-hidden group cursor-pointer shrink-0"
+                                                        style={{ borderColor: 'var(--border-mid)', background: 'var(--bg-page)' }}
+                                                        title={`${stageLabel} proof by ${proof.uploaded_by_name || 'Official'}`}
+                                                    >
+                                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                        <img
+                                                            src={getImageUrl(proof.url)}
+                                                            alt={`${stageLabel} evidence`}
+                                                            referrerPolicy="no-referrer"
+                                                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                                        />
+                                                        <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-bold uppercase tracking-wider">
+                                                            {stageLabel}
+                                                        </span>
+                                                        <span className="absolute bottom-1 right-1 p-0.5 rounded bg-black/70 text-white opacity-80 group-hover:opacity-100">
+                                                            <ZoomIn size={10} />
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
                                     {/* Contextual Stage Actions */}
                                     <div
                                         className="pt-3 border-t flex flex-wrap items-center justify-between gap-2"
@@ -680,6 +722,43 @@ function NodalOfficerDashboard() {
                     onDecision={comparisonState.mode === 'readonly' ? null : handleComparisonDecision}
                     onClose={() => setComparisonState(null)}
                 />
+            )}
+
+            {/* Quick Proof Zoom Lightbox */}
+            {zoomedProof && (
+                <div
+                    className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-6"
+                    onClick={() => setZoomedProof(null)}
+                >
+                    <div className="max-w-3xl w-full space-y-2.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-between text-white text-xs">
+                            <span className="font-semibold">
+                                {zoomedProof.uploaded_by_name || 'Evidence'} ·{' '}
+                                {zoomedProof.latitude != null && zoomedProof.longitude != null
+                                    ? `GPS: ${Number(zoomedProof.latitude).toFixed(5)}, ${Number(zoomedProof.longitude).toFixed(5)}`
+                                    : 'Field Evidence'}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setZoomedProof(null)}
+                                className="p-1.5 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
+                                aria-label="Close image preview"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                            src={getImageUrl(zoomedProof.url)}
+                            alt="Full-size proof artifact"
+                            referrerPolicy="no-referrer"
+                            className="w-full max-h-[78vh] object-contain rounded-lg border border-white/20 bg-black"
+                        />
+                        {zoomedProof.notes && (
+                            <p className="text-xs text-white/85">{zoomedProof.notes}</p>
+                        )}
+                    </div>
+                </div>
             )}
         </div>
     );
