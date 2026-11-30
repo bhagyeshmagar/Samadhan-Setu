@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material 3 theme colors referenced from Theme.kt via colorScheme -->
+    <style name="Theme.SamadhanSetu" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

@@ -1,22 +1,22 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useSyncExternalStore } from 'react';
+
+const emptySubscribe = () => () => { };
+const getStandaloneSnapshot = () =>
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true;
+const getIOSSnapshot = () => /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
 
 export function usePWAInstall() {
     const [deferredPrompt, setDeferredPrompt] = useState(null);
-    const [isInstalled, setIsInstalled] = useState(false);
-    const [isIOS, setIsIOS] = useState(false);
+    const [installedByEvent, setInstalledByEvent] = useState(false);
+
+    const isStandalone = useSyncExternalStore(emptySubscribe, getStandaloneSnapshot, () => false);
+    const isIOS = useSyncExternalStore(emptySubscribe, getIOSSnapshot, () => false);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
-
-        const isStandalone =
-            window.matchMedia('(display-mode: standalone)').matches ||
-            window.navigator.standalone === true;
-        setIsInstalled(isStandalone);
-
-        const ua = window.navigator.userAgent.toLowerCase();
-        setIsIOS(/iphone|ipad|ipod/.test(ua));
 
         const handleBeforeInstallPrompt = (e) => {
             e.preventDefault();
@@ -24,7 +24,7 @@ export function usePWAInstall() {
         };
 
         const handleAppInstalled = () => {
-            setIsInstalled(true);
+            setInstalledByEvent(true);
             setDeferredPrompt(null);
         };
 
@@ -42,7 +42,7 @@ export function usePWAInstall() {
         await deferredPrompt.prompt();
         const { outcome } = await deferredPrompt.userChoice;
         if (outcome === 'accepted') {
-            setIsInstalled(true);
+            setInstalledByEvent(true);
             setDeferredPrompt(null);
             return true;
         }
@@ -51,7 +51,7 @@ export function usePWAInstall() {
 
     return {
         isInstallable: Boolean(deferredPrompt),
-        isInstalled,
+        isInstalled: installedByEvent || isStandalone,
         isIOS,
         install,
     };

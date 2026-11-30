@@ -68,12 +68,17 @@ export default function GeotaggedCameraCapture({
     );
 
     useEffect(() => {
-        if (cameraOpen) {
-            startStream(facingMode);
-        } else {
+        if (!cameraOpen) {
             stopStream();
+            return () => stopStream();
         }
-        return () => stopStream();
+        const timer = setTimeout(() => {
+            startStream(facingMode);
+        }, 0);
+        return () => {
+            clearTimeout(timer);
+            stopStream();
+        };
     }, [cameraOpen, facingMode, startStream, stopStream]);
 
     const stampAndDeliver = useCallback(

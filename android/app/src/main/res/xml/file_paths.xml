@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider paths for GeotaggedCameraCapture.
+    Referenced by AndroidManifest.xml FileProvider authority="in.samadhansetu.android.fileprovider"
+-->
+<paths>
+    <external-cache-path name="camera_captures" path="." />
+    <cache-path name="camera_cache" path="." />
+</paths>

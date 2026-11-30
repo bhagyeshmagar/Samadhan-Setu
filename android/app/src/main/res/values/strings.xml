@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Samadhan Setu</string>
+    <string name="app_name_hindi">समाधान सेतु</string>
+    <string name="tagline">AI-Powered Civic Grievance Redressal</string>
+
+    <!-- Auth -->
+    <string name="login">Sign In</string>
+    <string name="logout">Sign Out</string>
+    <string name="email">Email</string>
+    <string name="password">Password</string>
+    <string name="register">Register</string>
+
+    <!-- Lodge Grievance -->
+    <string name="lodge_grievance">Lodge Grievance</string>
+    <string name="title">Title</string>
+    <string name="description">Description</string>
+    <string name="category">Category</string>
+    <string name="ward">Ward / Area</string>
+    <string name="submit_grievance">Submit Grievance</string>
+    <string name="gps_acquiring">Acquiring GPS…</string>
+    <string name="gps_locked">GPS locked</string>
+    <string name="gps_denied">Location permission denied</string>
+    <string name="gps_unavailable">Location unavailable</string>
+    <string name="retry">Retry</string>
+
+    <!-- Complaints -->
+    <string name="my_grievances">My Grievances</string>
+    <string name="no_grievances">No grievances yet.</string>
+    <string name="refresh">Refresh</string>
+
+    <!-- Department -->
+    <string name="task_queue">Task Queue</string>
+    <string name="start_task">Start Task</string>
+    <string name="mark_complete">Mark Complete</string>
+
+    <!-- Admin -->
+    <string name="admin_overview">Admin Overview</string>
+    <string name="total">Total</string>
+    <string name="open">Open</string>
+    <string name="resolved_today">Resolved Today</string>
+    <string name="avg_resolution">Avg Resolution</string>
+
+    <!-- Navigation -->
+    <string name="nav_lodge">Lodge</string>
+    <string name="nav_my_issues">My Issues</string>
+    <string name="nav_feed">Feed</string>
+    <string name="nav_queue">Queue</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_officers">Officers</string>
+    <string name="nav_departments">Departments</string>
+    <string name="nav_settings">Settings</string>
+</resources>

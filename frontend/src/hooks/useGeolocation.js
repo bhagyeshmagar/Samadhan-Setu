@@ -133,15 +133,18 @@ export function useGeolocation({ autoRequest = true, onLocationResolved } = {}) 
     }, []);
 
     useEffect(() => {
-        if (typeof navigator === 'undefined' || !navigator.geolocation) {
-            setPermissionState('unsupported');
-            return;
-        }
-
         let cancelled = false;
         let permStatus = null;
 
         const init = async () => {
+            await Promise.resolve();
+            if (cancelled) return;
+
+            if (typeof navigator === 'undefined' || !navigator.geolocation) {
+                setPermissionState('unsupported');
+                return;
+            }
+
             if (navigator.permissions?.query) {
                 try {
                     permStatus = await navigator.permissions.query({ name: 'geolocation' });
