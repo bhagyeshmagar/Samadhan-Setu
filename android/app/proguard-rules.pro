@@ -1,0 +1,3 @@
+-keepattributes Signature
+-keepattributes *Annotation*
+-keep class in.samadhansetu.android.data.model.** { *; }

@@ -11,6 +11,7 @@ import { useGmailAuth } from '@/lib/gmailAuth';
 import GmailConfirmModal from './GmailConfirmModal';
 import ThemeToggle from './ThemeToggle';
 import LanguageToggle from './LanguageToggle';
+import PWAInstallButton from './PWAInstallButton';
 
 const emptySubscribe = () => () => {};
 
@@ -307,6 +308,7 @@ export default function Navbar() {
 
                     {/* Desktop: User actions */}
                     <div className="hidden md:flex items-center gap-2.5 shrink-0">
+                        <PWAInstallButton />
                         <LanguageToggle />
                         <ThemeToggle />
                         {user && (
@@ -669,6 +671,9 @@ export default function Navbar() {
                         <div className="px-3 py-1 flex items-center justify-between">
                             <span className="text-xs font-medium text-(--text-muted)">{t('display_theme')}</span>
                             <ThemeToggle />
+                        </div>
+                        <div className="px-3 pt-2">
+                            <PWAInstallButton compact />
                         </div>
 
                         {user ? (

@@ -1,16 +1,18 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
 import { complaintsAPI } from '@/lib/api';
 import { useAIServices } from '@/hooks/useAIServices';
+import { useGeolocation } from '@/hooks/useGeolocation';
+import GeotaggedCameraCapture from '@/components/GeotaggedCameraCapture';
 import {
     MapPin, CheckCircle, Loader2, Navigation,
-    ImagePlus, X, AlertCircle, AlertTriangle,
-    ExternalLink, ShieldCheck, Activity, ChevronRight
+    X, AlertCircle, AlertTriangle,
+    ExternalLink, ShieldCheck, Activity, ChevronRight, RefreshCw
 } from 'lucide-react';
 
 export default function LodgeGrievance() {
@@ -21,10 +23,36 @@ export default function LodgeGrievance() {
     const [title, setTitle]           = useState('');
     const [description, setDescription] = useState('');
     const [location, setLocation]     = useState('');
-    const [coordinates, setCoordinates] = useState({ lat: null, lng: null });
     const [ward, setWard]             = useState('');
     const [images, setImages]         = useState([]);
     const [isPublic, setIsPublic]     = useState(true);
+
+    const locationEditedRef = useRef(false);
+    const wardEditedRef = useRef(false);
+
+    const {
+        coordinates,
+        hasCoordinates,
+        permissionState,
+        status: geoStatus,
+        loading: locationLoading,
+        requestLocation,
+        clearLocation,
+    } = useGeolocation({
+        autoRequest: true,
+        onLocationResolved: useCallback((coords, geo) => {
+            if (!locationEditedRef.current) {
+                if (geo?.address) {
+                    setLocation(geo.address);
+                } else {
+                    setLocation(`GPS: ${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}`);
+                }
+            }
+            if (!wardEditedRef.current && geo?.ward) {
+                setWard(geo.ward);
+            }
+        }, []),
+    });
 
     const {
         classify, classification, loading: aiLoading,
@@ -32,7 +60,6 @@ export default function LodgeGrievance() {
     } = useAIServices();
 
     const [loading, setLoading]               = useState(false);
-    const [locationLoading, setLocationLoading] = useState(false);
     const [similarityLoading, setSimilarityLoading] = useState(false);
     const [error, setError]                   = useState('');
     const [success, setSuccess]               = useState(false);
@@ -57,56 +84,34 @@ export default function LodgeGrievance() {
         return () => clearTimeout(timer);
     }, [description, classify, checkSimilar, clearSimilar]);
 
-    const getAutoLocation = useCallback(async () => {
-        setLocationLoading(true);
+    const handleManualLocate = useCallback(async () => {
         setError('');
-        const tryGPS = () => new Promise((resolve, reject) => {
-            if (!navigator.geolocation) { reject(new Error('GPS not supported')); return; }
-            navigator.geolocation.getCurrentPosition(
-                pos => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
-                reject,
-                { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
-            );
-        });
-        try {
-            const coords = await tryGPS();
-            setCoordinates({ lat: coords.lat, lng: coords.lon });
-            try {
-                const res = await fetch(
-                    `https://nominatim.openstreetmap.org/reverse?lat=${coords.lat}&lon=${coords.lon}&format=json`,
-                    { headers: { 'User-Agent': 'SamadhanSetu/1.0' } }
-                );
-                const data = await res.json();
-                if (data.display_name) {
-                    const a = data.address;
-                    setLocation([a.road, a.suburb, a.city || a.town, a.state].filter(Boolean).join(', ') || data.display_name);
-                } else {
-                    setLocation(`GPS: ${coords.lat.toFixed(6)}, ${coords.lon.toFixed(6)}`);
-                }
-            } catch {
-                setLocation(`GPS: ${coords.lat.toFixed(6)}, ${coords.lon.toFixed(6)}`);
-            }
-        } catch {
+        locationEditedRef.current = false;
+        const locked = await requestLocation({ timeoutMs: 8000, enableHighAccuracy: true, resolveAddress: true });
+        if (!locked) {
             setError(t('err_location_denied'));
-        } finally {
-            setLocationLoading(false);
         }
-    }, [t]);
+    }, [requestLocation, t]);
 
-    const handleImageUpload = e => {
-        const files = Array.from(e.target.files);
-        if (files.length + images.length > 3) { setError(t('err_max_files')); return; }
-        files.forEach(file => {
-            if (file.size > 5 * 1024 * 1024) { setError(t('err_file_size')); return; }
-            const reader = new FileReader();
-            reader.onload = ev => setImages(prev => [...prev, { url: ev.target.result, file }]);
-            reader.readAsDataURL(file);
+    const handleCameraCapture = useCallback((capturedItem) => {
+        setError('');
+        setImages((prev) => {
+            if (prev.length >= 3) return prev;
+            return [...prev, capturedItem];
+        });
+    }, []);
+
+    const removeImage = (idx) => {
+        setImages((prev) => {
+            const target = prev[idx];
+            if (target?.url?.startsWith('blob:')) {
+                URL.revokeObjectURL(target.url);
+            }
+            return prev.filter((_, i) => i !== idx);
         });
     };
 
-    const removeImage = idx => setImages(prev => prev.filter((_, i) => i !== idx));
-
-    const handleSubmit = async e => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
         if (!title || !description || !location) {
             setError(t('err_required_fields'));
@@ -115,15 +120,34 @@ export default function LodgeGrievance() {
         setLoading(true);
         setError('');
         try {
+            // Automatic geolocation lock before submission unless user explicitly cleared or denied permission
+            let finalLat = coordinates?.lat ?? null;
+            let finalLng = coordinates?.lng ?? null;
+
+            if ((finalLat == null || finalLng == null) && geoStatus !== 'cleared' && permissionState !== 'denied') {
+                const autoCoords = await requestLocation({
+                    timeoutMs: 4500,
+                    enableHighAccuracy: true,
+                    resolveAddress: false,
+                });
+                if (autoCoords) {
+                    finalLat = autoCoords.lat;
+                    finalLng = autoCoords.lng;
+                }
+            }
+
             const result = await complaintsAPI.submit({
-                title, description, location,
-                latitude: coordinates?.lat ?? null,
-                longitude: coordinates?.lng ?? null,
-                ward, is_public: isPublic,
+                title,
+                description,
+                location,
+                latitude: finalLat,
+                longitude: finalLng,
+                ward,
+                is_public: isPublic,
             });
             if (images.length > 0 && result.id) {
                 try {
-                    await complaintsAPI.uploadImages(result.id, images.map(i => i.file));
+                    await complaintsAPI.uploadImages(result.id, images.map((i) => i.file));
                 } catch (imgErr) {
                     setError(`${t('grievance_registered')} (${imgErr.message})`);
                     setLoading(false);
@@ -135,8 +159,11 @@ export default function LodgeGrievance() {
         } catch (err) {
             const msg = err.message || 'Submission failed';
             if (msg.includes('credentials') || msg.includes('401')) {
-                logout(); router.push('/login?expired=true');
-            } else setError(msg);
+                logout();
+                router.push('/login?expired=true');
+            } else {
+                setError(msg);
+            }
         } finally {
             setLoading(false);
         }
@@ -276,9 +303,9 @@ export default function LodgeGrievance() {
                                             <input
                                                 type="text"
                                                 value={location}
-                                                onChange={e => {
+                                                onChange={(e) => {
+                                                    locationEditedRef.current = true;
                                                     setLocation(e.target.value);
-                                                    setCoordinates({ lat: null, lng: null });
                                                 }}
                                                 className="gov-input pl-9"
                                                 placeholder={t('address_placeholder')}
@@ -286,21 +313,74 @@ export default function LodgeGrievance() {
                                         </div>
                                         <button
                                             type="button"
-                                            onClick={getAutoLocation}
+                                            onClick={handleManualLocate}
                                             disabled={locationLoading}
-                                            className="btn-outline flex items-center gap-1.5 text-sm flex-shrink-0 px-4"
+                                            className="btn-outline flex items-center gap-1.5 text-sm flex-shrink-0 px-4 min-h-[44px]"
                                         >
                                             {locationLoading
                                                 ? <Loader2 size={14} className="animate-spin" />
                                                 : <Navigation size={14} />}
-                                            {t('locate')}
+                                            {hasCoordinates ? t('gps_refresh') : t('locate')}
                                         </button>
                                     </div>
-                                    {coordinates?.lat != null && coordinates?.lng != null && (
-                                        <p className="text-[11px] mt-1" style={{ color: 'var(--india-green)' }}>
-                                            ✓ {t('gps_captured')}: {coordinates.lat.toFixed(5)}, {coordinates.lng.toFixed(5)}
-                                        </p>
-                                    )}
+
+                                    {/* Live Auto-Geolocation Status Line (Zero-Pill Unboxed Metadata) */}
+                                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        {locationLoading ? (
+                                            <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--text-navy)' }}>
+                                                <Loader2 size={12} className="animate-spin" />
+                                                {t('gps_auto_detecting')}
+                                            </span>
+                                        ) : hasCoordinates ? (
+                                            <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums" style={{ color: 'var(--india-green)' }}>
+                                                <span>{t('gps_locked_status')}</span>
+                                                <span aria-hidden="true">·</span>
+                                                <span>{coordinates.lat.toFixed(5)}, {coordinates.lng.toFixed(5)}</span>
+                                                {coordinates.accuracy != null && (
+                                                    <>
+                                                        <span aria-hidden="true">·</span>
+                                                        <span>{t('gps_accuracy', { meters: coordinates.accuracy })}</span>
+                                                    </>
+                                                )}
+                                            </div>
+                                        ) : geoStatus === 'denied' || permissionState === 'denied' ? (
+                                            <span style={{ color: 'var(--saffron-dark)' }}>
+                                                {t('gps_denied_fallback')}
+                                            </span>
+                                        ) : geoStatus === 'cleared' ? (
+                                            <span style={{ color: 'var(--text-muted)' }}>
+                                                {t('gps_cleared_notice')}
+                                            </span>
+                                        ) : (
+                                            <span style={{ color: 'var(--text-muted)' }}>
+                                                {t('gps_unavailable_fallback')}
+                                            </span>
+                                        )}
+
+                                        <div className="flex items-center gap-3">
+                                            {hasCoordinates ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={clearLocation}
+                                                    className="text-[11px] font-semibold hover:underline cursor-pointer"
+                                                    style={{ color: 'var(--text-muted)' }}
+                                                >
+                                                    {t('gps_clear')}
+                                                </button>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={handleManualLocate}
+                                                    disabled={locationLoading}
+                                                    className="inline-flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer"
+                                                    style={{ color: 'var(--text-navy)' }}
+                                                >
+                                                    <RefreshCw size={11} />
+                                                    {t('gps_allow_retry')}
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
                                 </div>
 
                                 <div>
@@ -310,7 +390,10 @@ export default function LodgeGrievance() {
                                     <input
                                         type="text"
                                         value={ward}
-                                        onChange={e => setWard(e.target.value)}
+                                        onChange={(e) => {
+                                            wardEditedRef.current = true;
+                                            setWard(e.target.value);
+                                        }}
                                         className="gov-input"
                                         placeholder={t('ward_placeholder')}
                                     />
@@ -318,49 +401,50 @@ export default function LodgeGrievance() {
                             </div>
                         </div>
 
-                        {/* Section 3: Evidence */}
+                        {/* Section 3: Live Geotagged Camera Evidence (No Gallery Upload) */}
                         <div className="gov-section mb-5">
                             <div className="gov-section-header">
                                 <span className="gov-section-title">{t('lodge_sec3')}</span>
-                                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                    {t('uploaded_count', { count: images.length })}
+                                <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                                    {t('geotagged_count', { count: images.length })}
                                 </span>
                             </div>
                             <div className="p-5">
-                                <input
-                                    type="file" accept="image/*" multiple
-                                    onChange={handleImageUpload}
-                                    className="hidden" id="image-upload"
+                                <GeotaggedCameraCapture
+                                    coordinates={coordinates}
+                                    onEnsureLocation={() =>
+                                        requestLocation({ timeoutMs: 5000, enableHighAccuracy: true, resolveAddress: false })
+                                    }
+                                    onCapture={handleCameraCapture}
+                                    disabled={loading}
+                                    maxReached={images.length >= 3}
                                 />
-                                {images.length < 3 && (
-                                    <label htmlFor="image-upload"
-                                        className="flex items-center justify-center gap-2 w-full py-5 rounded-lg cursor-pointer text-sm font-medium transition-colors"
-                                        style={{
-                                            border: '2px dashed var(--border-mid)',
-                                            background: 'var(--bg-section)',
-                                            color: 'var(--text-secondary)'
-                                        }}
-                                        onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--navy)'}
-                                        onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--border-mid)'}
-                                    >
-                                        <ImagePlus size={18} style={{ color: 'var(--navy)' }} />
-                                        {t('upload_photos_hint')}
-                                    </label>
-                                )}
                                 {images.length > 0 && (
                                     <div className="flex gap-3 flex-wrap mt-3">
                                         {images.map((img, idx) => (
                                             <div key={idx} className="relative group">
-                                                <img src={img.url} alt={`Preview ${idx + 1}`}
-                                                    className="w-20 h-20 object-cover rounded-lg"
-                                                    style={{ border: '1px solid var(--border)' }} />
+                                                <img
+                                                    src={img.url}
+                                                    alt={`Geotagged evidence ${idx + 1}`}
+                                                    className="w-28 h-24 object-cover rounded-lg"
+                                                    style={{ border: '1px solid var(--border)' }}
+                                                />
+                                                {img.geotag && (
+                                                    <span
+                                                        className="absolute bottom-1 left-1 right-1 text-[9px] font-mono tabular-nums px-1 py-0.5 rounded truncate"
+                                                        style={{ background: 'rgba(0,0,0,0.78)', color: '#FF9442' }}
+                                                    >
+                                                        {img.geotag.lat.toFixed(4)}, {img.geotag.lng.toFixed(4)}
+                                                    </span>
+                                                )}
                                                 <button
                                                     type="button"
                                                     onClick={() => removeImage(idx)}
-                                                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                                                    className="absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full flex items-center justify-center text-white cursor-pointer"
                                                     style={{ background: 'var(--error)' }}
+                                                    aria-label={t('close')}
                                                 >
-                                                    <X size={11} />
+                                                    <X size={12} />
                                                 </button>
                                             </div>
                                         ))}

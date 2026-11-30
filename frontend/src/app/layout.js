@@ -5,12 +5,36 @@ import { ThemeProvider } from '@/lib/theme';
 import { LanguageProvider } from '@/lib/i18n';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
+import OfflineIndicator from '@/components/OfflineIndicator';
+import MobileBottomNav from '@/components/MobileBottomNav';
+
+export const viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#003580' },
+    { media: '(prefers-color-scheme: dark)', color: '#000000' },
+  ],
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+};
 
 export const metadata = {
   title: 'Samadhan Setu | AI Grievance Redressal Portal',
   description: 'Samadhan Setu — An AI-powered government grievance redressal platform. File, track and resolve civic issues transparently. समाधान सेतु — नागरिक शिकायत निवारण पोर्टल।',
   keywords: 'grievance, redressal, government portal, complaint, civic, India, AI, samadhan setu',
   authors: [{ name: 'Samadhan Setu' }],
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'SamadhanSetu',
+  },
+  icons: {
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+    ],
+    apple: '/apple-touch-icon.png',
+  },
   openGraph: {
     title: 'Samadhan Setu | AI Grievance Redressal Portal',
     description: 'File and track civic grievances with AI-powered routing and resolution.',
@@ -58,13 +82,19 @@ export default function RootLayout({ children }) {
                   {/* Main Content */}
                   <main
                     id="main-content"
-                    className="flex-grow flex flex-col w-full max-w-[1400px] mx-auto px-4 md:px-8 pt-6 pb-16"
+                    className="flex-grow flex flex-col w-full max-w-[1400px] mx-auto px-4 md:px-8 pt-6 pb-24 md:pb-16"
                   >
                     {children}
                   </main>
 
                   {/* Footer */}
-                  <Footer />
+                  <div className="pb-14 md:pb-0">
+                    <Footer />
+                  </div>
+
+                  {/* Mobile Role-Aware Bottom Nav & Offline Indicator */}
+                  <MobileBottomNav />
+                  <OfflineIndicator />
                 </div>
               </LanguageProvider>
             </GmailAuthProvider>
