@@ -47,6 +47,14 @@ android {
             "DEFAULT_API_BASE_URL",
             "\"https://ais-pre-wjyvumhdyji3gkejck4p2g-197793498941.asia-southeast1.run.app\"",
         )
+        val googleWebClientId = (project.findProperty("GOOGLE_WEB_CLIENT_ID") as? String)
+            ?: System.getenv("GOOGLE_CLIENT_ID")
+            ?: ""
+        buildConfigField(
+            "String",
+            "GOOGLE_WEB_CLIENT_ID",
+            "\"$googleWebClientId\"",
+        )
     }
 
     buildTypes {
@@ -58,7 +66,8 @@ android {
             )
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -105,6 +114,9 @@ dependencies {
 
     implementation(libs.play.services.location)
     implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services)
+    implementation(libs.googleid)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

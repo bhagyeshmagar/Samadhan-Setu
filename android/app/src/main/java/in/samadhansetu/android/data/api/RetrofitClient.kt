@@ -5,10 +5,13 @@ import `in`.samadhansetu.android.BuildConfig
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -53,9 +56,20 @@ object RetrofitClient {
     private val _unauthorizedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val unauthorizedEvents: SharedFlow<Unit> = _unauthorizedEvents.asSharedFlow()
 
+    // Never use Level.BODY — buffering multi-MB geotagged JPEG uploads in RAM spikes heap and GC.
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
-        level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BODY
-                else HttpLoggingInterceptor.Level.BASIC
+        level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC
+                else HttpLoggingInterceptor.Level.NONE
+    }
+
+    @Volatile
+    private var httpCache: Cache? = null
+
+    fun initCache(cacheDir: File) {
+        if (httpCache == null) {
+            httpCache = Cache(File(cacheDir, "samadhan_http_cache"), 10L * 1024L * 1024L)
+            rebuild()
+        }
     }
 
     fun normalizeBaseUrl(raw: String): String {
@@ -97,19 +111,25 @@ object RetrofitClient {
     }
 
     private fun buildOkHttp(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(5, 3, TimeUnit.MINUTES))
+        .apply { httpCache?.let { cache(it) } }
         .addInterceptor { chain ->
             val original = chain.request()
-            val req = bearerToken?.let { tok ->
-                original.newBuilder()
-                    .header("Authorization", "Bearer $tok")
-                    .build()
-            } ?: original
-            val response = chain.proceed(req)
+            val reqBuilder = original.newBuilder()
+                .header("X-Client-Platform", "android")
+            bearerToken?.let { tok ->
+                reqBuilder.header("Authorization", "Bearer $tok")
+            }
+            val response = chain.proceed(reqBuilder.build())
             val path = original.url.encodedPath
-            if (response.code == 401 && !path.endsWith("/login/json") && !path.endsWith("/register")) {
+            if (response.code == 401 &&
+                !path.endsWith("/login/json") &&
+                !path.endsWith("/register") &&
+                !path.endsWith("/google")
+            ) {
                 _unauthorizedEvents.tryEmit(Unit)
             }
             response

@@ -24,6 +24,10 @@ data class UserLogin(
     val password: String,
 )
 
+data class GoogleLoginRequest(
+    @SerializedName("id_token") val idToken: String,
+)
+
 data class UserCreate(
     val email: String,
     val name: String,
@@ -382,6 +386,25 @@ data class DepartmentResponse(
     @SerializedName("contact_email") val contactEmail: String? = null,
     @SerializedName("contact_phone") val contactPhone: String? = null,
     @SerializedName("is_active") val isActive: Boolean = true,
+)
+
+data class DepartmentCreateRequest(
+    val name: String,
+    val code: String,
+    val description: String? = null,
+    @SerializedName("contact_email") val contactEmail: String? = null,
+    @SerializedName("contact_phone") val contactPhone: String? = null,
+    @SerializedName("is_active") val isActive: Boolean = true,
+)
+
+data class OfficerCreateRequest(
+    val email: String,
+    val name: String,
+    val password: String,
+    val phone: String? = null,
+    @SerializedName("department_id") val departmentId: String,
+    @SerializedName("employee_id") val employeeId: String,
+    val designation: String? = null,
 )
 
 data class OfficerResponse(

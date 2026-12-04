@@ -11,7 +11,7 @@ import MobileBottomNav from '@/components/MobileBottomNav';
 export const viewport = {
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#003580' },
-    { media: '(prefers-color-scheme: dark)', color: '#000000' },
+    { media: '(prefers-color-scheme: dark)', color: '#131314' },
   ],
   width: 'device-width',
   initialScale: 1,

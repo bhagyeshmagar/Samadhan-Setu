@@ -112,7 +112,7 @@ fun TricolorTopAccent() {
     val c = LocalSamadhanColors.current
     val brush = if (c.isDark) {
         Brush.horizontalGradient(
-            listOf(Color(0xFFFF7A1A), Color(0xFFFF9442), Color(0xFFFFC078), Color(0xFF34D399))
+            listOf(Color(0xFF4285F4), Color(0xFFA8C7FA), Color(0xFFC58AF9), Color(0xFF81C995))
         )
     } else {
         Brush.horizontalGradient(
@@ -159,7 +159,7 @@ fun SamadhanTopBar(
                     Text(
                         text     = title,
                         style    = MaterialTheme.typography.titleLarge,
-                        color    = if (c.isDark) Color(0xFFFF9E4F) else c.primary,
+                        color    = c.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -461,7 +461,7 @@ fun GeotaggedCameraCaptureSection(
                                 Text(
                                     text     = String.format(Locale.US, "%.4f, %.4f", photo.lat, photo.lng),
                                     style    = TabularMonoStyle.copy(fontSize = 9.sp),
-                                    color    = Color(0xFFFF9442),
+                                    color    = Color(0xFFA8C7FA),
                                     maxLines = 1,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                                 )

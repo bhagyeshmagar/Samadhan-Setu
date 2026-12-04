@@ -70,6 +70,17 @@ class Settings:
     WHATSAPP_PHONE_NUMBER_ID: Optional[str] = os.getenv("WHATSAPP_PHONE_NUMBER_ID", None)
     WHATSAPP_GRAPH_VERSION: str = os.getenv("WHATSAPP_GRAPH_VERSION", "v21.0")
 
+    # Google Sign-In (Web + Android ID token verification)
+    GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID", None) or os.getenv("NEXT_PUBLIC_GOOGLE_CLIENT_ID", None)
+    GOOGLE_ANDROID_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_ANDROID_CLIENT_ID", None)
+
+    @property
+    def GOOGLE_ALLOWED_CLIENT_IDS(self) -> set:
+        return {cid.strip() for cid in (self.GOOGLE_CLIENT_ID, self.GOOGLE_ANDROID_CLIENT_ID) if cid and cid.strip()}
+
+    # Security policy: enforce smartphone-only grievance lodging when enabled
+    ENFORCE_MOBILE_CITIZEN_LODGING: bool = os.getenv("ENFORCE_MOBILE_CITIZEN_LODGING", "false").lower() == "true"
+
     def validate(self) -> None:
         """Fail fast on dangerous misconfigurations.
 

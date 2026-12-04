@@ -124,104 +124,104 @@
   --nav-hover:               var(--navy-xlight);
 }
 
-/* ===== Pitch-Dark Orange Theme Overrides ===== */
+/* ===== Gemini-Style Neutral Obsidian & Cool Blue Dark Theme ===== */
 html.dark, .dark {
-  /* 60% Pitch-Black Canvas */
-  --bg-page:          #000000;
-  --bg-section:       #0A0908;
-  --bg-card:          #110F0D;
-  --bg-card-hover:    #191410;
-  --bg-header:        #050403;
-  --bg-footer:        #0B0704;
-  --bg-cta-banner:    #150D07;
+  /* 60% Neutral Obsidian-Graphite Canvas */
+  --bg-page:          #131314;
+  --bg-section:       #1A1B1E;
+  --bg-card:          #1E1F20;
+  --bg-card-hover:    #282A2C;
+  --bg-header:        #131314;
+  --bg-footer:        #0E0F10;
+  --bg-cta-banner:    #1B1E28;
 
-  /* Remap Blue/Navy identity -> Luminous Saffron-Orange */
-  --saffron:          #FF9442;
-  --saffron-light:    #24160A;
-  --saffron-dark:     #FFA95E;
-  --india-green:      #34D399;
-  --india-green-light:#072419;
-  --navy:             #FF9442;
-  --navy-dark:        #FF7A1F;
-  --navy-mid:         #FFA85C;
-  --navy-light:       #22150B;
-  --navy-xlight:      #170F08;
+  /* 10% Cool Gemini Periwinkle-Blue Primary + Clean Civic Accents */
+  --saffron:          #C58AF9;
+  --saffron-light:    #261E31;
+  --saffron-dark:     #D7AEFB;
+  --india-green:      #81C995;
+  --india-green-light:#132A1C;
+  --navy:             #A8C7FA;
+  --navy-dark:        #8AB4F8;
+  --navy-mid:         #C2D7FC;
+  --navy-light:       #1F2A3C;
+  --navy-xlight:      #18202D;
 
-  /* Logo & Lower/Footer Warm Orange Styling */
-  --emblem-bg:        #160E07;
-  --emblem-stroke:    #FFD2A6;
-  --emblem-arch:      #FF9442;
-  --emblem-dot:       #FF6B1A;
-  --emblem-border:    rgba(255, 148, 66, 0.55);
-  --brand-title:      #FF9E4F;
-  --brand-sub:        #D6A882;
-  --brand-kicker:     #FF9442;
+  /* Brand Emblem & Footer Tokens */
+  --emblem-bg:        #1E2430;
+  --emblem-stroke:    #E3E3E3;
+  --emblem-arch:      #A8C7FA;
+  --emblem-dot:       #81C995;
+  --emblem-border:    rgba(168, 199, 250, 0.35);
+  --brand-title:      #E3E3E3;
+  --brand-sub:        #9AA0A6;
+  --brand-kicker:     #A8C7FA;
 
-  --footer-heading:   #FF9E4F;
-  --footer-text:      #EBD2BC;
-  --footer-muted:     #B38D6D;
-  --footer-link:      #E5BE9B;
-  --footer-link-hover:#FFAE63;
-  --footer-border:    rgba(255, 148, 66, 0.22);
-  --footer-top-glow:  rgba(255, 148, 66, 0.14);
+  --footer-heading:   #E3E3E3;
+  --footer-text:      #C4C7C5;
+  --footer-muted:     #8E918F;
+  --footer-link:      #C4C7C5;
+  --footer-link-hover:#A8C7FA;
+  --footer-border:    rgba(255, 255, 255, 0.09);
+  --footer-top-glow:  rgba(168, 199, 250, 0.08);
 
-  /* Hairline Warm-Obsidian Borders */
-  --border:           #261D16;
-  --border-mid:       #3A2B1F;
-  --border-strong:    #5C432E;
-  --border-focus:     #FF9442;
+  /* Hairline Neutral Borders */
+  --border:           #2D2F31;
+  --border-mid:       #3C4043;
+  --border-strong:    #5F6368;
+  --border-focus:     #A8C7FA;
 
-  /* Soft Warm Text (WCAG AA compliant on #000000 & #110F0D) */
-  --text-primary:     #F5ECE4;
-  --text-secondary:   #CDBBA9;
-  --text-muted:       #998675;
-  --text-inverse:     #090604;
-  --text-navy:        #FF9E4F;
-  --text-saffron:     #FFB26B;
-  --text-green:       #4ADE80;
+  /* Crisp Neutral Typography (WCAG AA compliant on #131314 & #1E1F20) */
+  --text-primary:     #E3E3E3;
+  --text-secondary:   #C4C7C5;
+  --text-muted:       #8E918F;
+  --text-inverse:     #062E6F;
+  --text-navy:        #A8C7FA;
+  --text-saffron:     #C58AF9;
+  --text-green:       #81C995;
 
   /* Functional Accents */
-  --primary:          #FF8C32;
-  --primary-hover:    #FFA152;
-  --primary-active:   #E8771E;
-  --primary-ink:      #090604;
-  --accent:           #FF9442;
-  --accent-hover:     #FFA85C;
-  --success:          #34D399;
-  --error:            #F87171;
-  --warning:          #FBBF24;
-  --info:             #FF9E4F;
+  --primary:          #A8C7FA;
+  --primary-hover:    #C2D7FC;
+  --primary-active:   #8AB4F8;
+  --primary-ink:      #062E6F;
+  --accent:           #8AB4F8;
+  --accent-hover:     #A8C7FA;
+  --success:          #81C995;
+  --error:            #F28B82;
+  --warning:          #FDD663;
+  --info:             #A8C7FA;
 
-  /* Dark-Calibrated Status Surfaces (explicit text + clear contrast) */
-  --status-submitted:     #FFB26B;
-  --status-submitted-bg:  #24160A;
-  --status-in-progress:   #FBBF24;
-  --status-in-progress-bg:#291B07;
-  --status-resolved:      #4ADE80;
-  --status-resolved-bg:   #082414;
-  --status-closed:        #C9B8A8;
-  --status-closed-bg:     #1D1814;
-  --status-critical:      #FCA5A5;
-  --status-critical-bg:   #2D0F10;
-  --status-appealed:      #DDA8FF;
-  --status-appealed-bg:   #231233;
+  /* Dark-Calibrated Status Surfaces */
+  --status-submitted:     #A8C7FA;
+  --status-submitted-bg:  #1B2638;
+  --status-in-progress:   #FDD663;
+  --status-in-progress-bg:#2C2412;
+  --status-resolved:      #81C995;
+  --status-resolved-bg:   #132A1C;
+  --status-closed:        #C4C7C5;
+  --status-closed-bg:     #242628;
+  --status-critical:      #F28B82;
+  --status-critical-bg:   #331B1A;
+  --status-appealed:      #D7AEFB;
+  --status-appealed-bg:   #281E35;
 
-  /* Shadows (subtle dark depth) */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.7);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.75);
-  --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.85);
-  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.92);
+  /* Subtle Dark Elevation */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.55);
+  --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.65);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.75);
 
   /* Nav */
-  --nav-bg:       #050403;
-  --nav-border:   #261D16;
-  --nav-text:     #D4C2B0;
-  --nav-active:   #FF9442;
+  --nav-bg:       #131314;
+  --nav-border:   #2D2F31;
+  --nav-text:     #C4C7C5;
+  --nav-active:   #A8C7FA;
 
-  --input-bg:     #0B0908;
-  --input-border: #3A2B1F;
-  --error-bg:     #2D0F10;
-  --primary-foreground: #090604;
+  --input-bg:     #17181A;
+  --input-border: #3C4043;
+  --error-bg:     #331B1A;
+  --primary-foreground: #062E6F;
 }
 
 /* ===== Tailwind Theme Mapping ===== */

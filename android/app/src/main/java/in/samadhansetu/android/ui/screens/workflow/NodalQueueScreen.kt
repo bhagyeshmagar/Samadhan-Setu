@@ -59,6 +59,7 @@ fun NodalQueueScreen(
 
     var activeActionComplaint by remember { mutableStateOf<WorkflowComplaint?>(null) }
     var inspectedComplaint    by remember { mutableStateOf<WorkflowComplaint?>(null) }
+    var officerStatusTarget   by remember { mutableStateOf<ComplaintResponse?>(null) }
 
     Scaffold(
         containerColor      = c.bgPage,
@@ -83,8 +84,25 @@ fun NodalQueueScreen(
                         if (res.data.isEmpty()) EmptyStateView(s.noGrievances)
                         else LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(res.data, key = { it.id }) { item ->
-                                ComplaintSummaryCard(item, onClick = { onComplaintClick(item.id) })
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ComplaintSummaryCard(item, onClick = { onComplaintClick(item.id) })
+                                    OutlinedButton(
+                                        onClick  = { officerStatusTarget = item },
+                                        shape    = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Update Status · ${s.statusLabel(item.status)}")
+                                    }
+                                }
                             }
+                        }
+
+                        officerStatusTarget?.let { target ->
+                            OfficerStatusUpdateDialog(
+                                item      = target,
+                                vm        = vm,
+                                onDismiss = { officerStatusTarget = null },
+                            )
                         }
                     }
                     else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -423,6 +441,59 @@ fun WorkflowComplaintDetailDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("OK") }
+        },
+    )
+}
+
+@Composable
+private fun OfficerStatusUpdateDialog(
+    item: ComplaintResponse,
+    vm: RoleWorkspacesViewModel,
+    onDismiss: () -> Unit,
+) {
+    val s = LocalStrings.current
+    val statuses = listOf("verified", "in_progress", "resolved", "pending_info")
+    var selectedStatus by remember {
+        mutableStateOf(
+            if (item.status.lowercase() == "in_progress") "resolved" else "in_progress"
+        )
+    }
+    var remarks by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Update Status · ${item.displayNumber}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(item.title, style = MaterialTheme.typography.bodyMedium)
+                statuses.forEach { st ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = selectedStatus == st,
+                            onClick  = { selectedStatus = st },
+                        )
+                        Text(s.statusLabel(st))
+                    }
+                }
+                OutlinedTextField(
+                    value         = remarks,
+                    onValueChange = { remarks = it },
+                    label         = { Text(s.notesRemarks) },
+                    minLines      = 2,
+                    modifier      = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    vm.updateComplaintStatus(item.id, selectedStatus, remarks)
+                    onDismiss()
+                },
+            ) { Text(s.approve) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
         },
     )
 }

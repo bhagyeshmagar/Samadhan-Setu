@@ -12,6 +12,7 @@
     "lint": "npm run lint --workspace=frontend"
   },
   "dependencies": {
-    "firebase": "^13.4.0"
+    "firebase": "^13.4.0",
+    "qrcode": "^1.5.4"
   }
 }

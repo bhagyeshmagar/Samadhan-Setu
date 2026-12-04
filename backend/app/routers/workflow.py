@@ -472,7 +472,6 @@ async def _serialize_complaints(session: AsyncSession, complaints: list[Complain
 
 
 async def _serialize_complaint(session: AsyncSession, c: Complaint) -> dict:
-    await session.refresh(c)
     return (await _serialize_complaints(session, [c]))[0]
 
 
@@ -518,6 +517,40 @@ def _record_transition(
             details=details or {"from": old_status, "to": new_status},
         )
     )
+    if complaint.citizen_id and old_status != new_status:
+        from app.models.orm.audit import Notification
+        from app.models.orm.enums import NotificationType
+        from app.services.notification_service import schedule_citizen_stage_email
+
+        stage_label = (new_status or "updated").replace("_", " ").title()
+        notif_type = (
+            NotificationType.FEEDBACK_REQUEST
+            if new_status == ComplaintStatus.RESOLVED.value
+            else NotificationType.ASSIGNMENT
+            if "assigned" in (new_status or "")
+            else NotificationType.STATUS_CHANGE
+        )
+        notif_title = f"Grievance #{complaint.complaint_number} — {stage_label}"
+        notif_body = f"Your grievance '{complaint.title}' moved to {stage_label}."
+        if notes:
+            notif_body += f" Note: {notes}"
+
+        session.add(
+            Notification(
+                user_id=complaint.citizen_id,
+                complaint_id=complaint.id,
+                type=notif_type,
+                title=notif_title,
+                body=notif_body,
+            )
+        )
+        schedule_citizen_stage_email(
+            citizen_id=complaint.citizen_id,
+            complaint_number=complaint.complaint_number,
+            title=complaint.title,
+            stage_status=new_status,
+            notes=notes,
+        )
 
 
 PRIORITY_SLA_HOURS = {

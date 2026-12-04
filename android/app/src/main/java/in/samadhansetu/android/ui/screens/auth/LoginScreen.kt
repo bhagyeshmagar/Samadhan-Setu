@@ -14,12 +14,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import `in`.samadhansetu.android.BuildConfig
 import `in`.samadhansetu.android.data.api.RetrofitClient
 import `in`.samadhansetu.android.ui.components.CivicBridgeEmblem
@@ -30,6 +35,7 @@ import `in`.samadhansetu.android.ui.theme.LocalSamadhanColors
 import `in`.samadhansetu.android.ui.theme.TabularMonoStyle
 import `in`.samadhansetu.android.ui.viewmodels.AuthState
 import `in`.samadhansetu.android.ui.viewmodels.AuthViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -44,6 +50,8 @@ fun LoginScreen(
     val currentTheme by authViewModel.theme.collectAsState(initial = "system")
     val savedBaseUrl by authViewModel.baseUrl.collectAsState(initial = RetrofitClient.defaultBaseUrl())
     val serverTestMsg by authViewModel.serverTestMessage.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var isRegisterMode by remember { mutableStateOf(false) }
     var name           by remember { mutableStateOf("") }
@@ -53,6 +61,7 @@ fun LoginScreen(
     var showPw         by remember { mutableStateOf(false) }
     var showServerBox  by remember { mutableStateOf(false) }
     var urlInput       by remember(savedBaseUrl) { mutableStateOf(savedBaseUrl) }
+    var googleError    by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state) {
         if (state is AuthState.Success) {
@@ -113,7 +122,7 @@ fun LoginScreen(
             Text(
                 text  = s.appTitle,
                 style = MaterialTheme.typography.headlineLarge,
-                color = if (c.isDark) Color(0xFFFF9E4F) else c.primary,
+                color = c.primary,
             )
             Text(
                 text  = s.appSubtitle,
@@ -237,6 +246,62 @@ fun LoginScreen(
                         } else {
                             Text(if (isRegisterMode) s.register else s.signIn)
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HorizontalDivider(Modifier.weight(1f), color = c.border)
+                        Text("OR", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                        HorizontalDivider(Modifier.weight(1f), color = c.border)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            googleError = null
+                            val webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID
+                            if (webClientId.isBlank()) {
+                                googleError = "Set GOOGLE_WEB_CLIENT_ID in gradle.properties (or GOOGLE_CLIENT_ID env) to enable Google Sign-In."
+                                return@OutlinedButton
+                            }
+                            scope.launch {
+                                try {
+                                    val googleIdOption = GetGoogleIdOption.Builder()
+                                        .setFilterByAuthorizedAccounts(false)
+                                        .setServerClientId(webClientId)
+                                        .build()
+                                    val req = GetCredentialRequest.Builder()
+                                        .addCredentialOption(googleIdOption)
+                                        .build()
+                                    val result = CredentialManager.create(context).getCredential(context, req)
+                                    val cred = result.credential
+                                    if (cred is CustomCredential &&
+                                        cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                                    ) {
+                                        val tokenCred = GoogleIdTokenCredential.createFrom(cred.data)
+                                        authViewModel.loginWithGoogle(tokenCred.idToken)
+                                    } else {
+                                        googleError = "Unexpected Google credential type."
+                                    }
+                                } catch (e: Exception) {
+                                    googleError = e.localizedMessage ?: "Google Sign-In cancelled."
+                                }
+                            }
+                        },
+                        enabled  = state !is AuthState.Loading,
+                        shape    = RoundedCornerShape(8.dp),
+                        border   = BorderStroke(1.dp, c.borderMid),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp), tint = c.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(s.continueWithGoogle, color = c.textPrimary)
+                    }
+
+                    googleError?.let { msg ->
+                        Text(text = msg, color = c.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

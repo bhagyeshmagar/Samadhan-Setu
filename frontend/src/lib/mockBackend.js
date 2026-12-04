@@ -2109,6 +2109,7 @@ function createInitialStore() {
     auditLogs,
     media: new Map(), // key -> { buffer: Buffer, mimeType: string }
     tokens: new Map(), // token -> userId
+    commentsByComplaint: new Map(), // complaintId -> Array<Comment>
     overrideCount: 2,
     acceptedCount: 22,
     inferenceCount: 164,
@@ -2546,8 +2547,14 @@ export function buildComplaintDetail(complaint, store) {
         : computeDistanceMeters(complaint.latitude, complaint.longitude, p.latitude, p.longitude),
   }));
 
+  const existingComments = store.commentsByComplaint?.get(complaint.id) || [];
+  const commentCount = typeof complaint.comment_count === 'number'
+    ? complaint.comment_count
+    : existingComments.length;
+
   return {
     ...complaint,
+    comment_count: commentCount,
     department_name: dept?.name || complaint.department_name || complaint.category,
     nodal_officer_name: nodalOfficer?.name || null,
     assigned_inspector_name: inspector?.name || null,

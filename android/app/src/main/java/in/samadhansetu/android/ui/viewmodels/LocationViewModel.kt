@@ -43,43 +43,90 @@ class LocationViewModel : ViewModel() {
     private val _locationState = MutableStateFlow<LocationState>(LocationState.Idle)
     val locationState: StateFlow<LocationState> = _locationState.asStateFlow()
 
+    private var activeCts: CancellationTokenSource? = null
+    private var lastFixEpochMs: Long = 0L
+
+    companion object {
+        private const val FRESH_FIX_TTL_MS = 45_000L
+    }
+
     fun markDenied() {
+        cancelActiveFix()
         _locationState.value = LocationState.Denied
     }
 
     fun clearLocation() {
+        cancelActiveFix()
+        lastFixEpochMs = 0L
         _locationState.value = LocationState.Cleared
     }
 
-    fun requestLocation(context: Context, resolveAddress: Boolean = true) {
+    fun requestLocation(
+        context: Context,
+        resolveAddress: Boolean = true,
+        highAccuracy: Boolean = false,
+        forceRefresh: Boolean = false,
+    ) {
+        val current = _locationState.value
+        val ageMs = System.currentTimeMillis() - lastFixEpochMs
+        if (!forceRefresh && current is LocationState.Locked && ageMs in 0..FRESH_FIX_TTL_MS) {
+            return
+        }
         viewModelScope.launch {
-            acquireLocation(context.applicationContext, resolveAddress = resolveAddress, timeoutMs = 8000L)
+            acquireLocation(
+                appContext     = context.applicationContext,
+                resolveAddress = resolveAddress,
+                timeoutMs      = 7000L,
+                highAccuracy   = highAccuracy,
+            )
         }
     }
 
     /**
      * Bounded last-chance GPS capture for form submission or camera shutter.
-     * Never blocks submission permanently when GPS is unavailable or denied.
+     * Reuses a fresh (<45s) fix to save battery and never blocks indefinitely.
      */
     suspend fun awaitQuickFix(context: Context, timeoutMs: Long = 4500L): LocationState.Locked? {
         val current = _locationState.value
-        if (current is LocationState.Locked) return current
+        val ageMs = System.currentTimeMillis() - lastFixEpochMs
+        if (current is LocationState.Locked && ageMs in 0..FRESH_FIX_TTL_MS) return current
         if (current is LocationState.Denied || current is LocationState.Cleared) return null
-        return acquireLocation(context.applicationContext, resolveAddress = false, timeoutMs = timeoutMs)
+        return acquireLocation(
+            appContext     = context.applicationContext,
+            resolveAddress = false,
+            timeoutMs      = timeoutMs,
+            highAccuracy   = true,
+        )
+    }
+
+    private fun cancelActiveFix() {
+        activeCts?.cancel()
+        activeCts = null
+    }
+
+    override fun onCleared() {
+        cancelActiveFix()
+        super.onCleared()
     }
 
     private suspend fun acquireLocation(
         appContext: Context,
         resolveAddress: Boolean,
         timeoutMs: Long,
+        highAccuracy: Boolean,
     ): LocationState.Locked? {
+        cancelActiveFix()
         _locationState.value = LocationState.Requesting
         return try {
             val client = LocationServices.getFusedLocationProviderClient(appContext)
             val cts = CancellationTokenSource()
+            activeCts = cts
             val req = CurrentLocationRequest.Builder()
-                .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-                .setMaxUpdateAgeMillis(15_000L)
+                .setPriority(
+                    if (highAccuracy) Priority.PRIORITY_HIGH_ACCURACY
+                    else Priority.PRIORITY_BALANCED_POWER_ACCURACY
+                )
+                .setMaxUpdateAgeMillis(30_000L)
                 .build()
 
             val location: Location? = withTimeoutOrNull(timeoutMs) {
@@ -89,6 +136,8 @@ class LocationViewModel : ViewModel() {
                 cts.cancel()
                 runCatching { client.lastLocation.await() }.getOrNull()
             }
+
+            if (activeCts === cts) activeCts = null
 
             if (location == null) {
                 _locationState.value = LocationState.Unavailable("GPS signal timed out")
@@ -108,6 +157,7 @@ class LocationViewModel : ViewModel() {
                 addressHint = addrHint,
                 wardHint    = wardHint,
             )
+            lastFixEpochMs = System.currentTimeMillis()
             _locationState.value = locked
             locked
         } catch (_: SecurityException) {

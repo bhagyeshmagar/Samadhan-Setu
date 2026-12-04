@@ -24,30 +24,30 @@ val CivicBorder        = Color(0xFFE2E8F0)
 val CivicBorderMid     = Color(0xFFCBD5E1)
 val CivicError         = Color(0xFFC62828)
 
-// ─── Dark Mode: Pitch-Dark Orange OLED Nocturnal (matches globals.css .dark) ──
+// ─── Dark Mode: Gemini-Style Neutral Obsidian & Cool Blue (matches globals.css .dark) ──
 
-val DarkBgPage         = Color(0xFF000000)
-val DarkBgSection      = Color(0xFF0A0908)
-val DarkBgCard         = Color(0xFF110F0D)
-val DarkBgHeader       = Color(0xFF050403)
-val DarkBgFooter       = Color(0xFF0B0704)
-val DarkPrimaryOrange  = Color(0xFFFF8C32)
-val DarkBrandOrange    = Color(0xFFFF9442)
-val DarkWordmarkOrange = Color(0xFFFF9E4F)
-val DarkPrimaryInk     = Color(0xFF090604)
-val DarkEmblemBg       = Color(0xFF160E07)
-val DarkEmblemStroke   = Color(0xFFFFD2A6)
-val DarkEmblemDot      = Color(0xFFFF6B1A)
-val DarkTextPrimary    = Color(0xFFF5ECE4)
-val DarkTextSecondary  = Color(0xFFCDBBA9)
-val DarkTextMuted      = Color(0xFF998675)
-val DarkBorder         = Color(0xFF261D16)
-val DarkBorderMid      = Color(0xFF3A2B1F)
-val DarkGreen          = Color(0xFF34D399)
-val DarkGreenBg        = Color(0xFF072419)
-val DarkSaffronBg      = Color(0xFF24160A)
-val DarkError          = Color(0xFFF87171)
-val DarkWarning        = Color(0xFFFBBF24)
+val DarkBgPage         = Color(0xFF131314)
+val DarkBgSection      = Color(0xFF1A1B1E)
+val DarkBgCard         = Color(0xFF1E1F20)
+val DarkBgHeader       = Color(0xFF131314)
+val DarkBgFooter       = Color(0xFF0E0F10)
+val DarkPrimaryOrange  = Color(0xFFA8C7FA)   // Primary Gemini Blue (kept symbol name for backwards compatibility)
+val DarkBrandOrange    = Color(0xFFA8C7FA)
+val DarkWordmarkOrange = Color(0xFFC58AF9)
+val DarkPrimaryInk     = Color(0xFF062E6F)
+val DarkEmblemBg       = Color(0xFF1E2430)
+val DarkEmblemStroke   = Color(0xFFE3E3E3)
+val DarkEmblemDot      = Color(0xFF81C995)
+val DarkTextPrimary    = Color(0xFFE3E3E3)
+val DarkTextSecondary  = Color(0xFFC4C7C5)
+val DarkTextMuted      = Color(0xFF8E918F)
+val DarkBorder         = Color(0xFF2D2F31)
+val DarkBorderMid      = Color(0xFF3C4043)
+val DarkGreen          = Color(0xFF81C995)
+val DarkGreenBg        = Color(0xFF132A1C)
+val DarkSaffronBg      = Color(0xFF261E31)
+val DarkError          = Color(0xFFF28B82)
+val DarkWarning        = Color(0xFFFDD663)
 
 /** Extended semantic design tokens synced 1:1 with web CSS custom properties. */
 data class SamadhanColors(
@@ -128,7 +128,7 @@ val DarkSamadhanColors = SamadhanColors(
     bgHeader           = DarkBgHeader,
     primary            = DarkBrandOrange,
     primaryInk         = DarkPrimaryInk,
-    accentSaffron      = DarkBrandOrange,
+    accentSaffron      = DarkWordmarkOrange,
     accentSaffronBg    = DarkSaffronBg,
     indiaGreen         = DarkGreen,
     indiaGreenBg       = DarkGreenBg,
@@ -143,16 +143,16 @@ val DarkSamadhanColors = SamadhanColors(
     emblemArch         = DarkBrandOrange,
     emblemStroke       = DarkEmblemStroke,
     emblemDot          = DarkEmblemDot,
-    statusSubmitted    = Color(0xFFFFB26B),
-    statusSubmittedBg  = Color(0xFF24160A),
-    statusProgress     = Color(0xFFFBBF24),
-    statusProgressBg   = Color(0xFF291B07),
-    statusResolved     = Color(0xFF4ADE80),
-    statusResolvedBg   = Color(0xFF082414),
-    statusCritical     = Color(0xFFFCA5A5),
-    statusCriticalBg   = Color(0xFF2D0F10),
-    statusAppealed     = Color(0xFFDDA8FF),
-    statusAppealedBg   = Color(0xFF231233),
+    statusSubmitted    = Color(0xFFA8C7FA),
+    statusSubmittedBg  = Color(0xFF1B2638),
+    statusProgress     = Color(0xFFFDD663),
+    statusProgressBg   = Color(0xFF2C2412),
+    statusResolved     = Color(0xFF81C995),
+    statusResolvedBg   = Color(0xFF132A1C),
+    statusCritical     = Color(0xFFF28B82),
+    statusCriticalBg   = Color(0xFF331B1A),
+    statusAppealed     = Color(0xFFD7AEFB),
+    statusAppealedBg   = Color(0xFF281E35),
 )
 
 val LocalSamadhanColors = staticCompositionLocalOf { LightSamadhanColors }

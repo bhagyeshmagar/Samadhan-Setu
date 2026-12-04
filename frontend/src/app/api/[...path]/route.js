@@ -443,9 +443,10 @@ async function handleRequest(request, context) {
     return json({ ok: true });
   }
 
-  // Notification channel preferences (Gmail API & Meta WhatsApp Cloud API)
+  // Notification channel preferences (Admin only: Gmail API & Meta WhatsApp Cloud API)
   if (path === '/notifications/preferences' && method === 'GET') {
     if (!user) return json({ detail: 'Authentication required' }, 401);
+    if (!requireAdmin(user)) return json({ detail: 'Notification settings are restricted to Admin Dashboard' }, 403);
     const preferences = getUserNotificationPreferences(store, user.id);
     return json({
       preferences,
@@ -460,6 +461,7 @@ async function handleRequest(request, context) {
 
   if (path === '/notifications/preferences' && method === 'PUT') {
     if (!user) return json({ detail: 'Authentication required' }, 401);
+    if (!requireAdmin(user)) return json({ detail: 'Notification settings are restricted to Admin Dashboard' }, 403);
     const body = await parseJsonBody(request);
     const updated = updateUserNotificationPreferences(store, user.id, body);
     if (updated.error) {
@@ -476,9 +478,10 @@ async function handleRequest(request, context) {
     });
   }
 
-  // Notification delivery logs (Gmail & WhatsApp)
+  // Notification delivery logs (Admin only: Gmail & WhatsApp)
   if (path === '/notifications/logs' && method === 'GET') {
     if (!user) return json({ detail: 'Authentication required' }, 401);
+    if (!requireAdmin(user)) return json({ detail: 'Notification settings are restricted to Admin Dashboard' }, 403);
     const channel = (url.searchParams.get('channel') || '').toLowerCase();
     const statusFilter = (url.searchParams.get('status') || '').toLowerCase();
     const eventType = (url.searchParams.get('event_type') || '').toLowerCase();
@@ -530,9 +533,10 @@ async function handleRequest(request, context) {
     });
   }
 
-  // Confirmed Gmail API dispatch (single notification, single log, or bulk queued logs)
+  // Confirmed Gmail API dispatch (Admin only)
   if (path === '/notifications/dispatch/gmail' && method === 'POST') {
     if (!user) return json({ detail: 'Authentication required' }, 401);
+    if (!requireAdmin(user)) return json({ detail: 'Notification settings are restricted to Admin Dashboard' }, 403);
     const gmailToken = (request.headers.get('x-gmail-access-token') || '').trim();
     if (!gmailToken) {
       return json({ detail: 'Google account connection required. Please Sign in with Google first.' }, 401);
@@ -660,9 +664,10 @@ async function handleRequest(request, context) {
     );
   }
 
-  // WhatsApp dispatch via Meta WhatsApp Cloud API with automatic wa.me fallback
+  // WhatsApp dispatch via Meta WhatsApp Cloud API with automatic wa.me fallback (Admin only)
   if (path === '/notifications/dispatch/whatsapp' && method === 'POST') {
     if (!user) return json({ detail: 'Authentication required' }, 401);
+    if (!requireAdmin(user)) return json({ detail: 'Notification settings are restricted to Admin Dashboard' }, 403);
     const body = await parseJsonBody(request);
     const canViewAll = ['admin', 'super_admin', 'nodal_officer', 'officer', 'supervisor'].includes(user.role);
 
@@ -758,9 +763,10 @@ async function handleRequest(request, context) {
     });
   }
 
-  // Test notification sender (Gmail API or Meta WhatsApp Cloud API / fallback)
+  // Test notification sender (Admin only: Gmail API or Meta WhatsApp Cloud API / fallback)
   if (path === '/notifications/test' && method === 'POST') {
     if (!user) return json({ detail: 'Authentication required' }, 401);
+    if (!requireAdmin(user)) return json({ detail: 'Notification settings are restricted to Admin Dashboard' }, 403);
     const body = await parseJsonBody(request);
     const channel = String(body.channel || '').toLowerCase();
     const prefs = getUserNotificationPreferences(store, user.id);
@@ -2235,7 +2241,15 @@ async function handleRequest(request, context) {
     } else {
       list = [...list].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     }
-    return json(list);
+    const enriched = list.map((c) => {
+      const storedComments = store.commentsByComplaint?.get(c.id) || [];
+      return {
+        ...c,
+        comment_count: typeof c.comment_count === 'number' ? c.comment_count : storedComments.length,
+        has_upvoted: Boolean(user && c.upvoted_by?.includes(user.id)),
+      };
+    });
+    return json(enriched);
   }
 
   if (path === '/complaints/my' && method === 'GET') {
@@ -2287,6 +2301,7 @@ async function handleRequest(request, context) {
       sentiment_score: -0.5,
       upvotes: 1,
       vote_count: 1,
+      comment_count: 0,
       upvoted_by: [user.id],
       is_public: body.is_public !== false,
       location: body.location || 'Mumbai',
@@ -2409,6 +2424,107 @@ async function handleRequest(request, context) {
       c.vote_count = c.upvotes;
     }
     return json({ id: c.id, upvotes: c.upvotes, has_upvoted: true });
+  }
+
+  if (segments[0] === 'complaints' && segments[1] && segments[2] === 'comments') {
+    if (!store.commentsByComplaint) {
+      store.commentsByComplaint = new Map();
+    }
+    const c = store.complaints.find(
+      (item) => item.id === segments[1] || item.complaint_number === segments[1]
+    );
+    if (!c) return json({ detail: 'Complaint not found' }, 404);
+
+    if (segments.length === 3 && method === 'GET') {
+      if (c.is_public === false && (!user || !canUserAccessComplaint(user, c, store))) {
+        return json({ detail: 'Forbidden' }, 403);
+      }
+      const page = Math.max(1, Number(url.searchParams.get('page') || 1) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('page_size') || 50) || 50));
+      const allComments = [...(store.commentsByComplaint.get(c.id) || [])].sort(
+        (a, b) => new Date(a.created_at) - new Date(b.created_at)
+      );
+      const offset = (page - 1) * pageSize;
+      const isAdmin = Boolean(requireAdmin(user));
+      const comments = allComments.slice(offset, offset + pageSize).map((cm) => {
+        const isOwner = Boolean(user && cm.user_id === user.id);
+        return {
+          id: cm.id,
+          complaint_id: cm.complaint_id,
+          user_name: cm.user_name || 'Citizen',
+          user_role: cm.user_role || 'citizen',
+          body: cm.body,
+          is_owner: isOwner,
+          can_delete: isOwner || isAdmin,
+          created_at: cm.created_at,
+        };
+      });
+      return json({
+        comments,
+        total: allComments.length,
+        page,
+        page_size: pageSize,
+      });
+    }
+
+    if (segments.length === 3 && method === 'POST') {
+      if (!user) return json({ detail: 'Could not validate credentials' }, 401);
+      if (c.is_public === false && !canUserAccessComplaint(user, c, store)) {
+        return json({ detail: 'Forbidden' }, 403);
+      }
+      const body = await parseJsonBody(request);
+      const cleaned = String(body.body || '').trim();
+      if (!cleaned) {
+        return json({ detail: 'Comment cannot be empty' }, 422);
+      }
+      if (cleaned.length > 1000) {
+        return json({ detail: 'Comment must be 1000 characters or fewer' }, 422);
+      }
+      const list = store.commentsByComplaint.get(c.id) || [];
+      const comment = {
+        id: makeId('cmt'),
+        complaint_id: c.id,
+        user_id: user.id,
+        user_name: user.name || user.full_name || 'Citizen',
+        user_role: user.role || 'citizen',
+        body: cleaned,
+        created_at: new Date().toISOString(),
+      };
+      list.push(comment);
+      store.commentsByComplaint.set(c.id, list);
+      c.comment_count = list.length;
+      return json(
+        {
+          id: comment.id,
+          complaint_id: comment.complaint_id,
+          user_name: comment.user_name,
+          user_role: comment.user_role,
+          body: comment.body,
+          is_owner: true,
+          can_delete: true,
+          comment_count: c.comment_count,
+          created_at: comment.created_at,
+        },
+        201
+      );
+    }
+
+    if (segments.length === 4 && segments[3] && method === 'DELETE') {
+      if (!user) return json({ detail: 'Could not validate credentials' }, 401);
+      const list = store.commentsByComplaint.get(c.id) || [];
+      const idx = list.findIndex((cm) => cm.id === segments[3]);
+      if (idx === -1) {
+        return json({ detail: 'Comment not found' }, 404);
+      }
+      const target = list[idx];
+      if (target.user_id !== user.id && !requireAdmin(user)) {
+        return json({ detail: "Cannot delete another user's comment" }, 403);
+      }
+      list.splice(idx, 1);
+      store.commentsByComplaint.set(c.id, list);
+      c.comment_count = list.length;
+      return json({ deleted: true, comment_count: c.comment_count });
+    }
   }
 
   if (segments[0] === 'complaints' && segments[1] && segments[2] === 'feedback' && method === 'POST') {

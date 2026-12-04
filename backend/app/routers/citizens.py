@@ -16,7 +16,7 @@ from datetime import datetime, timezone, timedelta
 
 from fastapi import (
     APIRouter, Depends, HTTPException, status,
-    Query, File, UploadFile, BackgroundTasks,
+    Query, File, UploadFile, BackgroundTasks, Request,
 )
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update, func
@@ -25,7 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db.session import get_async_session, get_db_session
 from ..auth import get_current_user, get_current_user_optional
 from ..models.orm import User, Complaint, CitizenFeedback, AuditLog, ComplaintVote, ComplaintComment
-from ..models.orm.enums import ComplaintStatus, ComplaintPriority, UserRole, VoteType, MediaType
+from ..models.orm.audit import Notification
+from ..models.orm.enums import ComplaintStatus, ComplaintPriority, UserRole, VoteType, MediaType, NotificationType
 from ..repositories.complaint_repo import ComplaintRepository
 from ..repositories.department_repo import DepartmentRepository
 from ..schemas import (
@@ -170,12 +171,27 @@ def _complaint_to_public_response(c: Complaint) -> Dict[str, Any]:
 # POST /
 @router.post("/", response_model=ComplaintResponse, status_code=status.HTTP_201_CREATED)
 async def submit_complaint(
+    request: Request,
     complaint_data: ComplaintCreate,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     """Submit a new complaint. Category and priority are system-assigned via AI."""
+    # Optional strict security gate: require smartphone client + live GPS for citizen lodging
+    if settings.ENFORCE_MOBILE_CITIZEN_LODGING and current_user.role == UserRole.CITIZEN:
+        client_platform = (request.headers.get("X-Client-Platform") or "").strip().lower()
+        if not client_platform.startswith(("android", "mobile", "ios")):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="For security and live GPS verification, new citizen grievances must be submitted from the Samadhan Setu smartphone app.",
+            )
+        if complaint_data.latitude is None or complaint_data.longitude is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Live GPS coordinates are required when submitting a grievance.",
+            )
+
     complaint_repo = ComplaintRepository(session)
     dept_repo = DepartmentRepository(session)
 
@@ -269,7 +285,29 @@ async def submit_complaint(
             notes=f"Auto-assigned to {department.name} department",
         )
 
+    # Create immediate in-app confirmation notification for the citizen
+    session.add(
+        Notification(
+            user_id=current_user.id,
+            complaint_id=complaint.id,
+            type=NotificationType.STATUS_CHANGE,
+            title=f"Grievance Lodged (#{complaint.complaint_number})",
+            body=f"Your grievance '{complaint.title}' has been registered and assigned to {department.name if department else 'Municipal Triage'}. You will receive automatic email and app alerts at each stage.",
+        )
+    )
+
     await session.commit()
+
+    # Automatically dispatch confirmation email in background (SMTP with safe log fallback)
+    if current_user.email:
+        from ..services.notification_service import notify_complaint_lodged
+        background_tasks.add_task(
+            notify_complaint_lodged,
+            current_user.email,
+            complaint.complaint_number,
+            complaint.title,
+        )
+
     # Re-fetch with ALL relations eagerly loaded (avoids MissingGreenlet on async sessions)
     loaded = await complaint_repo.get_by_id(complaint.id)
     if loaded is None:

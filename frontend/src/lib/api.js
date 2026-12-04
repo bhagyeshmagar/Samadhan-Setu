@@ -98,6 +98,10 @@ export const authAPI = {
         method: 'POST',
         body: JSON.stringify({ email, password }),
     }),
+    googleLogin: (idToken) => apiRequest('/api/auth/google', {
+        method: 'POST',
+        body: JSON.stringify({ id_token: idToken }),
+    }),
     logout: () => apiRequest('/api/auth/logout', { method: 'POST' }),
     getProfile: () => apiRequest('/api/auth/me'),
 };

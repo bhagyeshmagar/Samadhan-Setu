@@ -8,19 +8,24 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.rememberNavController
 import `in`.samadhansetu.android.data.api.RetrofitClient
 import `in`.samadhansetu.android.data.prefs.AppPreferences
+import `in`.samadhansetu.android.ui.components.CivicBridgeEmblem
 import `in`.samadhansetu.android.ui.components.OfflineBanner
 import `in`.samadhansetu.android.ui.components.RoleBottomBar
 import `in`.samadhansetu.android.ui.i18n.LocalStrings
@@ -28,14 +33,23 @@ import `in`.samadhansetu.android.ui.i18n.stringsForLanguage
 import `in`.samadhansetu.android.ui.nav.AppNavGraph
 import `in`.samadhansetu.android.ui.nav.Screen
 import `in`.samadhansetu.android.ui.nav.roleStartDestination
+import `in`.samadhansetu.android.ui.theme.LocalSamadhanColors
 import `in`.samadhansetu.android.ui.theme.SamadhanSetuTheme
 import `in`.samadhansetu.android.ui.viewmodels.AuthViewModel
 import `in`.samadhansetu.android.ui.viewmodels.ComplaintViewModel
 import `in`.samadhansetu.android.ui.viewmodels.LocationViewModel
 import `in`.samadhansetu.android.ui.viewmodels.RoleWorkspacesViewModel
+import `in`.samadhansetu.android.util.NotificationHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.runBlocking
+
+private data class HydratedLaunchConfig(
+    val role: String?,
+    val token: String?,
+    val baseUrl: String,
+    val language: String,
+    val theme: String,
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -45,28 +59,51 @@ class MainActivity : ComponentActivity() {
 
         val prefs = AppPreferences(applicationContext)
 
-        // Hydrate base URL, JWT, and role synchronously on cold launch so initial
-        // network requests carry the saved token and target the configured server.
-        val (savedRole, savedToken, savedBaseUrl, savedLang, savedTheme) = runBlocking {
-            val r = prefs.role.firstOrNull()
-            val t = prefs.token.firstOrNull()
-            val u = prefs.baseUrl.first()
-            val l = prefs.language.first()
-            val th = prefs.theme.first()
-            Tuple5(r, t, u, l, th)
-        }
-        RetrofitClient.configure(newBaseUrl = savedBaseUrl, token = savedToken)
-
-        val startDest = if (!savedToken.isNullOrBlank() && !savedRole.isNullOrBlank()) {
-            roleStartDestination(savedRole)
-        } else {
-            Screen.Login.route
-        }
-
         setContent {
-            val themePref by prefs.theme.collectAsState(initial = savedTheme)
-            val langPref  by prefs.language.collectAsState(initial = savedLang)
-            val role      by prefs.role.collectAsState(initial = savedRole)
+            // Asynchronous non-blocking hydration eliminates main-thread disk I/O jank on cold launch
+            var launchConfig by remember { mutableStateOf<HydratedLaunchConfig?>(null) }
+
+            LaunchedEffect(Unit) {
+                val r = prefs.role.firstOrNull()
+                val t = prefs.token.firstOrNull()
+                val u = prefs.baseUrl.first()
+                val l = prefs.language.first()
+                val th = prefs.theme.first()
+                RetrofitClient.configure(newBaseUrl = u, token = t)
+                launchConfig = HydratedLaunchConfig(r, t, u, l, th)
+            }
+
+            val hydrated = launchConfig
+            if (hydrated == null) {
+                SamadhanSetuTheme(darkTheme = isSystemInDarkTheme()) {
+                    val c = LocalSamadhanColors.current
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(c.bgPage),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            CivicBridgeEmblem(size = 64.dp)
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = c.primary)
+                        }
+                    }
+                }
+                return@setContent
+            }
+
+            val startDest = remember(hydrated) {
+                if (!hydrated.token.isNullOrBlank() && !hydrated.role.isNullOrBlank()) {
+                    roleStartDestination(hydrated.role)
+                } else {
+                    Screen.Login.route
+                }
+            }
+
+            val themePref by prefs.theme.collectAsState(initial = hydrated.theme)
+            val langPref  by prefs.language.collectAsState(initial = hydrated.language)
+            val role      by prefs.role.collectAsState(initial = hydrated.role)
             val isOnline  = rememberNetworkOnlineState()
 
             val darkTheme = when (themePref) {
@@ -77,12 +114,15 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(LocalStrings provides stringsForLanguage(langPref)) {
                 SamadhanSetuTheme(darkTheme = darkTheme) {
+                    val appContext          = LocalContext.current.applicationContext
+                    val lifecycleOwner      = LocalLifecycleOwner.current
                     val navController       = rememberNavController()
                     val authViewModel       : AuthViewModel = viewModel(factory = AuthViewModel.Factory(prefs))
                     val complaintViewModel  : ComplaintViewModel = viewModel()
                     val locationViewModel   : LocationViewModel = viewModel()
                     val workspacesViewModel : RoleWorkspacesViewModel = viewModel()
                     val unreadCount by complaintViewModel.unreadCount.collectAsState()
+                    var previousUnread by remember { mutableIntStateOf(-1) }
 
                     // Redirect back to Login automatically on 401 session expiry
                     LaunchedEffect(Unit) {
@@ -94,11 +134,36 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Poll unread badge when signed in
-                    LaunchedEffect(role) {
-                        if (!role.isNullOrBlank()) {
-                            complaintViewModel.refreshUnreadCount()
+                    // Battery-friendly lifecycle-aware notification sync (no background polling loops)
+                    DisposableEffect(lifecycleOwner, role) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME && !role.isNullOrBlank()) {
+                                complaintViewModel.refreshUnreadCount()
+                            }
                         }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+
+                    // Post lightweight local Android alert when new stage notifications arrive
+                    LaunchedEffect(unreadCount, role) {
+                        if (role.isNullOrBlank()) {
+                            previousUnread = -1
+                            return@LaunchedEffect
+                        }
+                        if (previousUnread >= 0 && unreadCount > previousUnread) {
+                            val diff = unreadCount - previousUnread
+                            NotificationHelper.showStageUpdateAlert(
+                                context = appContext,
+                                title   = "Samadhan Setu — Grievance Update",
+                                body    = if (diff == 1) {
+                                    "You have 1 new stage update on your grievance. Tap to view details."
+                                } else {
+                                    "You have $diff new grievance stage updates. Tap to view details."
+                                },
+                            )
+                        }
+                        previousUnread = unreadCount
                     }
 
                     Scaffold(
@@ -135,8 +200,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 
 @Composable
 private fun rememberNetworkOnlineState(): Boolean {

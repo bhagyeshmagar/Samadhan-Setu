@@ -11,7 +11,7 @@ import DeadlineTimer from '@/components/DeadlineTimer';
 import {
     BarChart3, AlertTriangle, CheckCircle, Loader2,
     Sparkles, Activity, Cpu, ShieldCheck, RefreshCw,
-    ChevronRight, TrendingUp, Users, Clock, CheckCircle2, ZoomIn, X
+    ChevronRight, TrendingUp, Users, Clock, CheckCircle2, ZoomIn, X, Settings
 } from 'lucide-react';
 
 /* ── Small helper: model status badge ── */
@@ -482,7 +482,7 @@ export default function AdminDashboard() {
                 )}
             </Section>
             {/* ── Management Shortcuts ── */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
                 {[
                     {
                         href: '/admin/officers',
@@ -499,6 +499,14 @@ export default function AdminDashboard() {
                         icon: <TrendingUp size={20} />,
                         color: 'var(--text-green)',
                         bg: 'var(--india-green-light)',
+                    },
+                    {
+                        href: '/notifications',
+                        title: t('notification_settings'),
+                        desc: t('preferences_delivery_logs'),
+                        icon: <Settings size={20} />,
+                        color: 'var(--text-saffron)',
+                        bg: 'var(--saffron-light)',
                     },
                 ].map(card => (
                     <Link key={card.href} href={card.href}

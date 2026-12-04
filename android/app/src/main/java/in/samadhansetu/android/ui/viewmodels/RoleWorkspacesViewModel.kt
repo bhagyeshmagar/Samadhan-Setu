@@ -340,6 +340,62 @@ class RoleWorkspacesViewModel : ViewModel() {
         }
     }
 
+    fun createDepartment(
+        name: String,
+        code: String,
+        description: String?,
+        contactEmail: String?,
+        contactPhone: String?,
+    ) {
+        runAction {
+            val r = RetrofitClient.api.adminCreateDepartment(
+                DepartmentCreateRequest(
+                    name         = name.trim(),
+                    code         = code.trim().uppercase(),
+                    description  = description?.trim()?.ifBlank { null },
+                    contactEmail = contactEmail?.trim()?.ifBlank { null },
+                    contactPhone = contactPhone?.trim()?.ifBlank { null },
+                )
+            )
+            if (r.isSuccessful) {
+                _feedback.value = "Department created"
+                loadAdminDirectory()
+            } else {
+                _feedback.value = ApiErrorParser.message(r)
+            }
+        }
+    }
+
+    fun createOfficer(
+        name: String,
+        email: String,
+        password: String,
+        phone: String?,
+        departmentId: String,
+        employeeId: String,
+        designation: String?,
+    ) {
+        runAction {
+            val r = RetrofitClient.api.adminCreateOfficer(
+                OfficerCreateRequest(
+                    email        = email.trim(),
+                    name         = name.trim(),
+                    password     = password,
+                    phone        = phone?.trim()?.ifBlank { null },
+                    departmentId = departmentId,
+                    employeeId   = employeeId.trim(),
+                    designation  = designation?.trim()?.ifBlank { null },
+                )
+            )
+            if (r.isSuccessful) {
+                _feedback.value = "Officer account created"
+                loadAdminDirectory()
+            } else {
+                _feedback.value = ApiErrorParser.message(r)
+            }
+        }
+    }
+
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private fun runAction(block: suspend () -> Unit) {

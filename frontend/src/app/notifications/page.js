@@ -64,6 +64,7 @@ function ChannelSwitch({ checked, onChange, label, disabled = false }) {
 export default function NotificationsCenterPage() {
   const { user, loading: authLoading } = useAuth();
   const { t, tEvent, tEventDesc, locale } = useLanguage();
+  const isAdmin = Boolean(user && ['admin', 'super_admin'].includes(user.role));
   const {
     googleUser,
     isConnected: gmailConnected,
@@ -115,7 +116,7 @@ export default function NotificationsCenterPage() {
   const [gmailModal, setGmailModal] = useState(null);
 
   const refreshLogs = useCallback(async () => {
-    if (!user) return;
+    if (!user || !isAdmin) return;
     setLogsLoading(true);
     setLogsError('');
     try {
@@ -135,10 +136,10 @@ export default function NotificationsCenterPage() {
     } finally {
       setLogsLoading(false);
     }
-  }, [user, channelFilter, statusFilter, eventFilter, scopeFilter, searchQuery]);
+  }, [user, isAdmin, channelFilter, statusFilter, eventFilter, scopeFilter, searchQuery]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !isAdmin) return;
     let active = true;
     notificationsAPI
       .getPreferences()
@@ -158,10 +159,10 @@ export default function NotificationsCenterPage() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, isAdmin]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !isAdmin) return;
     let active = true;
     notificationsAPI
       .getDeliveryLogs({
@@ -190,7 +191,7 @@ export default function NotificationsCenterPage() {
     return () => {
       active = false;
     };
-  }, [user, channelFilter, statusFilter, eventFilter, scopeFilter, searchQuery]);
+  }, [user, isAdmin, channelFilter, statusFilter, eventFilter, scopeFilter, searchQuery]);
 
   const handleConnectGmailClick = async () => {
     const res = await connectGmail();
@@ -378,6 +379,38 @@ export default function NotificationsCenterPage() {
     );
   }
 
+  if (!isAdmin) {
+    const roleHomeMap = {
+      citizen: '/citizen/track',
+      nodal_officer: '/nodal-dashboard',
+      officer: '/nodal-dashboard',
+      inspection_officer: '/inspection-dashboard',
+      team_lead: '/team-dashboard',
+      supervisor: '/supervisor',
+    };
+    const returnHref = roleHomeMap[user.role] || '/';
+    return (
+      <div className="max-w-xl mx-auto w-full py-16 text-center">
+        <div
+          className="rounded-xl border p-8 space-y-4"
+          style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
+        >
+          <h1 className="text-xl font-bold" style={{ color: 'var(--navy)' }}>
+            {t('notification_settings')} — Admin Only
+          </h1>
+          <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            Notification channel configuration and outbound delivery logs are available in the Admin Dashboard only. Stage-by-stage updates for citizens are sent automatically via email and the notification bell.
+          </p>
+          <div className="pt-2 flex items-center justify-center gap-3">
+            <Link href={returnHref} className="btn-gov-primary text-sm">
+              {user.role === 'citizen' ? t('track_status') : t('home')}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-6xl mx-auto w-full space-y-8">
       {/* Breadcrumb & Page Header */}
@@ -420,6 +453,26 @@ export default function NotificationsCenterPage() {
               <span>{savingPrefs ? t('saving') : t('save_preferences')}</span>
             </button>
           )}
+        </div>
+      </div>
+
+      {/* Automatic Stage Email & Mobile Alert Info Strip */}
+      <div
+        className="rounded-xl border px-4 py-3.5 flex items-start gap-3 text-xs sm:text-sm"
+        style={{
+          background: 'var(--bg-card)',
+          borderColor: 'var(--border-mid)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <CheckCircle2 size={18} className="shrink-0 mt-0.5" style={{ color: 'var(--india-green)' }} />
+        <div className="space-y-0.5">
+          <div className="font-semibold" style={{ color: 'var(--navy)' }}>
+            {t('auto_email_active_title')}
+          </div>
+          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            {t('auto_email_active_desc')}
+          </p>
         </div>
       </div>
 

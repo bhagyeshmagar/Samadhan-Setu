@@ -87,6 +87,7 @@ const NAV_LINKS = {
         { href: '/admin/officers', key: 'officers' },
         { href: '/admin/departments', key: 'departments' },
         { href: '/admin/map', key: 'districts' },
+        { href: '/notifications', key: 'notification_settings' },
     ],
     super_admin: [
         { href: '/admin', key: 'oversight' },
@@ -94,6 +95,7 @@ const NAV_LINKS = {
         { href: '/admin/officers', key: 'officers' },
         { href: '/admin/departments', key: 'departments' },
         { href: '/admin/map', key: 'districts' },
+        { href: '/notifications', key: 'notification_settings' },
     ],
 };
 
@@ -250,6 +252,7 @@ export default function Navbar() {
         router.push('/');
     };
 
+    const isAdmin = Boolean(user && ['admin', 'super_admin'].includes(user.role));
     const roleLinks = user ? (NAV_LINKS[user.role] || []) : [];
     const allLinks = [...NAV_LINKS.public, ...roleLinks];
 
@@ -361,11 +364,13 @@ export default function Navbar() {
                                                     </button>
                                                 )}
                                             </div>
-                                            <div className="mt-1 flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                                <span>{gmailConnected ? `Gmail: ${googleUser?.email}` : t('gmail_not_connected')}</span>
-                                                <span aria-hidden="true">·</span>
-                                                <span>{t('whatsapp_ready')}</span>
-                                            </div>
+                                            {isAdmin && (
+                                                <div className="mt-1 flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                                    <span>{gmailConnected ? `Gmail: ${googleUser?.email}` : t('gmail_not_connected')}</span>
+                                                    <span aria-hidden="true">·</span>
+                                                    <span>{t('whatsapp_ready')}</span>
+                                                </div>
+                                            )}
                                         </div>
 
                                         {notifFeedback && (
@@ -436,6 +441,7 @@ export default function Navbar() {
                                                             <div className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                                                                 {new Date(n.created_at).toLocaleString(locale)}
                                                             </div>
+                                                            {isAdmin && (
                                                             <div className="flex items-center gap-2">
                                                                 {n.gmail_status === 'sent' ? (
                                                                     <span className="inline-flex items-center gap-1 text-[10px] font-medium" style={{ color: 'var(--text-green)' }}>
@@ -499,6 +505,7 @@ export default function Navbar() {
                                                                     </button>
                                                                 )}
                                                             </div>
+                                                            )}
                                                         </div>
                                                     </div>
                                                 ))
@@ -506,6 +513,7 @@ export default function Navbar() {
                                         </div>
 
                                         {/* Footer */}
+                                        {isAdmin && (
                                         <div
                                             className="px-4 py-2.5 border-t flex items-center justify-between"
                                             style={{ borderColor: 'var(--border)', background: 'var(--bg-section)' }}
@@ -523,6 +531,7 @@ export default function Navbar() {
                                                 Gmail · WhatsApp
                                             </span>
                                         </div>
+                                        )}
                                     </div>
                                 )}
                             </div>
@@ -563,6 +572,7 @@ export default function Navbar() {
                                             <p className="text-xs font-semibold text-(--text-primary) truncate">{user.name}</p>
                                             <p className="text-[10px] text-(--text-muted) truncate">{user.email}</p>
                                         </div>
+                                        {isAdmin && (
                                         <Link
                                             href="/notifications"
                                             onClick={() => setUserMenuOpen(false)}
@@ -572,6 +582,7 @@ export default function Navbar() {
                                             <Settings size={14} style={{ color: 'var(--text-secondary)' }} />
                                             <span>{t('notification_settings')}</span>
                                         </Link>
+                                        )}
                                         <button
                                             type="button"
                                             onClick={handleLogout}
@@ -597,22 +608,45 @@ export default function Navbar() {
                     {/* Mobile: Notification Bell & Hamburger */}
                     <div className="flex md:hidden items-center gap-1.5">
                         {user && (
-                            <Link
-                                href="/notifications"
-                                onClick={() => setMobileOpen(false)}
-                                className="relative p-2 rounded-lg text-(--text-secondary) hover:bg-(--bg-section) transition-colors"
-                                aria-label={`${t('notifications')}${unreadCount ? ` (${unreadCount})` : ''}`}
-                            >
-                                <Bell size={18} />
-                                {unreadCount > 0 && (
-                                    <span
-                                        className="absolute top-1 right-1 min-w-[14px] h-3.5 flex items-center justify-center rounded-full text-[8px] font-bold text-white px-0.5 tabular-nums"
-                                        style={{ background: '#DC2626' }}
-                                    >
-                                        {unreadCount > 99 ? '99+' : unreadCount}
-                                    </span>
-                                )}
-                            </Link>
+                            isAdmin ? (
+                                <Link
+                                    href="/notifications"
+                                    onClick={() => setMobileOpen(false)}
+                                    className="relative p-2 rounded-lg text-(--text-secondary) hover:bg-(--bg-section) transition-colors"
+                                    aria-label={`${t('notifications')}${unreadCount ? ` (${unreadCount})` : ''}`}
+                                >
+                                    <Bell size={18} />
+                                    {unreadCount > 0 && (
+                                        <span
+                                            className="absolute top-1 right-1 min-w-[14px] h-3.5 flex items-center justify-center rounded-full text-[8px] font-bold text-white px-0.5 tabular-nums"
+                                            style={{ background: '#DC2626' }}
+                                        >
+                                            {unreadCount > 99 ? '99+' : unreadCount}
+                                        </span>
+                                    )}
+                                </Link>
+                            ) : (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (!notifOpen) setNotifLoading(true);
+                                        setNotifOpen(!notifOpen);
+                                        setMobileOpen(false);
+                                    }}
+                                    className="relative p-2 rounded-lg text-(--text-secondary) hover:bg-(--bg-section) transition-colors cursor-pointer"
+                                    aria-label={`${t('notifications')}${unreadCount ? ` (${unreadCount})` : ''}`}
+                                >
+                                    <Bell size={18} />
+                                    {unreadCount > 0 && (
+                                        <span
+                                            className="absolute top-1 right-1 min-w-[14px] h-3.5 flex items-center justify-center rounded-full text-[8px] font-bold text-white px-0.5 tabular-nums"
+                                            style={{ background: '#DC2626' }}
+                                        >
+                                            {unreadCount > 99 ? '99+' : unreadCount}
+                                        </span>
+                                    )}
+                                </button>
+                            )
                         )}
                         <button
                             type="button"
@@ -678,6 +712,7 @@ export default function Navbar() {
 
                         {user ? (
                             <>
+                                {isAdmin && (
                                 <Link
                                     href="/notifications"
                                     onClick={() => setMobileOpen(false)}
@@ -687,6 +722,7 @@ export default function Navbar() {
                                     <Settings size={14} style={{ color: 'var(--text-secondary)' }} />
                                     <span>{t('notification_settings_full')}</span>
                                 </Link>
+                                )}
                                 <div className="px-3 py-2">
                                     <p className="text-xs font-semibold text-(--text-primary)">{user.name}</p>
                                     <p className="text-[10px] text-(--text-muted)">{user.email}</p>
@@ -711,6 +747,70 @@ export default function Navbar() {
                             </Link>
                         )}
                     </nav>
+                </div>
+            )}
+
+            {/* Mobile in-app notifications sheet for non-admin users */}
+            {user && !isAdmin && notifOpen && (
+                <div
+                    className="md:hidden border-t max-h-[70vh] flex flex-col"
+                    style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
+                >
+                    <div
+                        className="px-4 py-2.5 border-b flex items-center justify-between"
+                        style={{ borderColor: 'var(--border)', background: 'var(--bg-section)' }}
+                    >
+                        <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            {t('notifications')}
+                        </span>
+                        <div className="flex items-center gap-3">
+                            {unreadCount > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={handleMarkAllRead}
+                                    className="text-xs font-medium hover:underline cursor-pointer"
+                                    style={{ color: 'var(--text-navy)' }}
+                                >
+                                    {t('mark_all_read')}
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setNotifOpen(false)}
+                                className="text-xs cursor-pointer"
+                                style={{ color: 'var(--text-muted)' }}
+                            >
+                                {t('close')}
+                            </button>
+                        </div>
+                    </div>
+                    <div className="overflow-y-auto divide-y" style={{ borderColor: 'var(--border)' }}>
+                        {notifLoading ? (
+                            <p className="text-xs p-4 text-center" style={{ color: 'var(--text-muted)' }}>{t('loading_notifications')}</p>
+                        ) : notifications.length === 0 ? (
+                            <p className="text-xs p-4 text-center" style={{ color: 'var(--text-muted)' }}>{t('no_notifications')}</p>
+                        ) : (
+                            notifications.map(n => (
+                                <button
+                                    key={n.id}
+                                    type="button"
+                                    onClick={() => !n.is_read && handleMarkOneRead(n.id)}
+                                    className="w-full text-left px-4 py-3 block cursor-pointer"
+                                    style={{ background: !n.is_read ? 'var(--navy-xlight)' : 'transparent' }}
+                                >
+                                    <p className="text-xs font-semibold truncate" style={{ color: !n.is_read ? 'var(--text-navy)' : 'var(--text-primary)' }}>
+                                        {n.title}
+                                    </p>
+                                    <p className="text-[11px] mt-0.5 line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
+                                        {n.body}
+                                    </p>
+                                    <p className="text-[10px] mt-1 tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                                        {new Date(n.created_at).toLocaleString(locale)}
+                                    </p>
+                                </button>
+                            ))
+                        )}
+                    </div>
                 </div>
             )}
 

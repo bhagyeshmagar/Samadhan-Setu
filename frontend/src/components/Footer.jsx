@@ -31,12 +31,12 @@ export default function Footer() {
                                     width="34.5"
                                     height="34.5"
                                     rx="7.5"
-                                    style={{ fill: 'rgba(255, 148, 66, 0.14)', stroke: 'rgba(255, 148, 66, 0.45)' }}
+                                    style={{ fill: 'var(--emblem-bg)', stroke: 'var(--emblem-border)' }}
                                     strokeWidth="1.25"
                                 />
-                                <path d="M7 25C13 17 23 17 29 25" stroke="#FF9442" strokeWidth="2.5" strokeLinecap="round" />
-                                <path d="M9 25L9 20M15 21L15 18M21 21L21 18M27 25L27 20" stroke="#FFD6B0" strokeWidth="1.5" strokeLinecap="round" />
-                                <circle cx="18" cy="13" r="2.2" fill="#34D399" />
+                                <path d="M7 25C13 17 23 17 29 25" style={{ stroke: 'var(--emblem-arch)' }} strokeWidth="2.5" strokeLinecap="round" />
+                                <path d="M9 25L9 20M15 21L15 18M21 21L21 18M27 25L27 20" style={{ stroke: 'var(--emblem-stroke)' }} strokeWidth="1.5" strokeLinecap="round" />
+                                <circle cx="18" cy="13" r="2.2" style={{ fill: 'var(--emblem-dot)' }} />
                             </svg>
                             <div>
                                 <p className="font-bold text-sm leading-tight" style={{ color: 'var(--footer-heading)' }}>
@@ -72,7 +72,6 @@ export default function Footer() {
                                 { href: '/citizen/lodge', key: 'lodge_grievance' },
                                 { href: '/citizen/track', key: 'track_status' },
                                 { href: '/citizen/community', key: 'community' },
-                                { href: '/notifications', key: 'notification_settings' },
                                 { href: '/login', key: 'sign_in_register' },
                             ].map(l => (
                                 <li key={l.href}>
@@ -97,7 +96,7 @@ export default function Footer() {
                             {[
                                 { href: '/', key: 'footer_about' },
                                 { href: '/citizen/community', key: 'footer_rti' },
-                                { href: '/notifications', key: 'footer_accessibility' },
+                                { href: '/citizen/track', key: 'footer_accessibility' },
                                 { href: '/', key: 'footer_sitemap' },
                             ].map(l => (
                                 <li key={l.key}>

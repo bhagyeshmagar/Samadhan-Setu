@@ -528,6 +528,15 @@ class ComplaintRepository:
             )
             self.session.add(notif)
 
+            from app.services.notification_service import schedule_citizen_stage_email
+            schedule_citizen_stage_email(
+                citizen_id=target_complaint.citizen_id,
+                complaint_number=target_complaint.complaint_number,
+                title=target_complaint.title,
+                stage_status=to_val,
+                notes=effective_notes,
+            )
+
         await self.session.flush()
         return entry
 

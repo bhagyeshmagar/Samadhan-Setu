@@ -13,6 +13,9 @@ interface ApiService {
     @POST("api/auth/login/json")
     suspend fun login(@Body request: UserLogin): Response<UserWithToken>
 
+    @POST("api/auth/google")
+    suspend fun loginWithGoogle(@Body request: GoogleLoginRequest): Response<UserWithToken>
+
     @POST("api/auth/register")
     suspend fun register(@Body request: UserCreate): Response<UserWithToken>
 
@@ -210,8 +213,14 @@ interface ApiService {
     @GET("api/admin/departments")
     suspend fun adminDepartments(): Response<List<DepartmentResponse>>
 
+    @POST("api/admin/departments")
+    suspend fun adminCreateDepartment(@Body body: DepartmentCreateRequest): Response<DepartmentResponse>
+
     @GET("api/admin/officers")
     suspend fun adminOfficers(): Response<List<OfficerResponse>>
+
+    @POST("api/admin/officers")
+    suspend fun adminCreateOfficer(@Body body: OfficerCreateRequest): Response<OfficerResponse>
 
     // ─── Notifications (/api/notifications*) ──────────────────────────────────
 

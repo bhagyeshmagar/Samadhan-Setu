@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
 import { authAPI } from '@/lib/api';
 import { getPostLoginDestination } from '@/lib/roleRouting';
+import GoogleIdentitySignIn from '@/components/GoogleIdentitySignIn';
 import { ShieldCheck, Lock, Mail, User, ArrowRight, CheckCircle2, AlertCircle, HelpCircle } from 'lucide-react';
 
 export default function LoginPage() {
@@ -59,6 +60,26 @@ export default function LoginPage() {
         }
     };
 
+    const handleGoogleSuccess = async (response) => {
+        setError('');
+        setLoading(true);
+        try {
+            await login(response.user, response.access_token);
+            const role = response.user.role;
+            const params =
+                typeof window !== 'undefined'
+                    ? new URLSearchParams(window.location.search)
+                    : null;
+            const nextParam = params?.get('next') || null;
+            const destination = getPostLoginDestination(role, nextParam);
+            window.location.assign(destination);
+        } catch (err) {
+            setError(err.message || t('google_signin_failed'));
+        } finally {
+            setLoading(false);
+        }
+    };
+
     const DEMO_ACCOUNTS = [
         { key: 'citizen', label: t('role_citizen'), sub: 'Rajesh Kumar', email: 'citizen@demo.com' },
         { key: 'nodal', label: t('role_nodal_officer'), sub: 'Roads · Amit', email: 'nodal@roads.gov.in' },
@@ -96,15 +117,15 @@ export default function LoginPage() {
                             <div
                                 className="w-12 h-12 rounded-lg p-2 flex items-center justify-center border"
                                 style={{
-                                    background: 'rgba(255, 148, 66, 0.12)',
-                                    borderColor: 'var(--footer-border)',
+                                    background: 'var(--emblem-bg)',
+                                    borderColor: 'var(--emblem-border)',
                                 }}
                             >
                                 <svg width="32" height="32" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                                    <path d="M6 25C10 16 26 16 30 25" stroke="#FF9442" strokeWidth="2.5" strokeLinecap="round" />
-                                    <path d="M5 24H31" stroke="#FFD6B0" strokeWidth="2" strokeLinecap="round" />
-                                    <path d="M12 24V28M18 24V28M24 24V28" stroke="#FFD6B0" strokeWidth="1.5" strokeLinecap="round" />
-                                    <circle cx="18" cy="11" r="2.8" fill="#34D399" />
+                                    <path d="M6 25C10 16 26 16 30 25" style={{ stroke: 'var(--emblem-arch)' }} strokeWidth="2.5" strokeLinecap="round" />
+                                    <path d="M5 24H31" style={{ stroke: 'var(--emblem-stroke)' }} strokeWidth="2" strokeLinecap="round" />
+                                    <path d="M12 24V28M18 24V28M24 24V28" style={{ stroke: 'var(--emblem-stroke)' }} strokeWidth="1.5" strokeLinecap="round" />
+                                    <circle cx="18" cy="11" r="2.8" style={{ fill: 'var(--emblem-dot)' }} />
                                 </svg>
                             </div>
                             <div>
@@ -253,6 +274,21 @@ export default function LoginPage() {
                                 {!loading && <ArrowRight size={16} />}
                             </button>
                         </form>
+
+                        {/* Divider + Google Sign-In */}
+                        <div className="my-5 flex items-center gap-3">
+                            <div className="h-px flex-1" style={{ background: 'var(--border)' }} />
+                            <span className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                                {t('or_continue_with')}
+                            </span>
+                            <div className="h-px flex-1" style={{ background: 'var(--border)' }} />
+                        </div>
+
+                        <GoogleIdentitySignIn
+                            onSuccess={handleGoogleSuccess}
+                            onError={setError}
+                            disabled={loading}
+                        />
 
                         {/* Quick Demo Credentials Selector */}
                         <div className="mt-6 pt-5 border-t" style={{ borderColor: 'var(--border)' }}>

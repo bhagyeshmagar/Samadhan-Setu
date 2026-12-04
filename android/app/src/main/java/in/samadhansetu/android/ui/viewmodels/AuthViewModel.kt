@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import `in`.samadhansetu.android.data.api.ApiErrorParser
 import `in`.samadhansetu.android.data.api.RetrofitClient
+import `in`.samadhansetu.android.data.model.GoogleLoginRequest
 import `in`.samadhansetu.android.data.model.UserCreate
 import `in`.samadhansetu.android.data.model.UserLogin
 import `in`.samadhansetu.android.data.prefs.AppPreferences
@@ -57,6 +58,32 @@ class AuthViewModel(private val prefs: AppPreferences) : ViewModel() {
                 }
             } catch (e: Exception) {
                 _state.value = AuthState.Error(e.localizedMessage ?: "Network error")
+            }
+        }
+    }
+
+    fun loginWithGoogle(idToken: String) {
+        viewModelScope.launch {
+            _state.value = AuthState.Loading
+            try {
+                val r = RetrofitClient.api.loginWithGoogle(GoogleLoginRequest(idToken = idToken))
+                if (r.isSuccessful) {
+                    val body = r.body()!!
+                    val u = body.user
+                    RetrofitClient.bearerToken = body.accessToken
+                    prefs.saveSession(
+                        token  = body.accessToken,
+                        userId = u.id,
+                        name   = u.name,
+                        email  = u.email,
+                        role   = u.role.lowercase(),
+                    )
+                    _state.value = AuthState.Success(u.role.lowercase(), u.name)
+                } else {
+                    _state.value = AuthState.Error(ApiErrorParser.message(r))
+                }
+            } catch (e: Exception) {
+                _state.value = AuthState.Error(e.localizedMessage ?: "Google Sign-In failed")
             }
         }
     }

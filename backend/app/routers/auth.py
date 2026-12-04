@@ -224,6 +224,136 @@ async def login_json(
     return UserWithToken(user=_user_to_response(user), access_token=token, token_type="bearer")
 
 
+from pydantic import BaseModel as _BaseModel
+
+
+class GoogleLoginRequest(_BaseModel):
+    id_token: str
+
+
+def _verify_google_id_token_sync(id_token: str) -> dict:
+    """Verify Google ID token via Google's tokeninfo endpoint."""
+    import json
+    import urllib.parse
+    import urllib.request
+    import urllib.error
+    import time
+
+    if not id_token or len(id_token) < 20:
+        raise HTTPException(status_code=400, detail="Invalid Google ID token.")
+
+    url = "https://oauth2.googleapis.com/tokeninfo?id_token=" + urllib.parse.quote(id_token, safe="")
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError:
+        raise HTTPException(status_code=401, detail="Google token verification failed.")
+    except Exception:
+        raise HTTPException(status_code=503, detail="Unable to verify Google Sign-In right now.")
+
+    iss = payload.get("iss")
+    if iss not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(status_code=401, detail="Invalid Google token issuer.")
+
+    exp = payload.get("exp")
+    if exp and int(exp) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Google sign-in token expired.")
+
+    email_verified = str(payload.get("email_verified", "")).lower() == "true"
+    email = (payload.get("email") or "").strip().lower()
+    if not email or not email_verified:
+        raise HTTPException(status_code=401, detail="Google account email is not verified.")
+
+    allowed_audiences = settings.GOOGLE_ALLOWED_CLIENT_IDS
+    token_aud = (payload.get("aud") or "").strip()
+    if allowed_audiences and token_aud not in allowed_audiences:
+        raise HTTPException(status_code=401, detail="Google token client ID mismatch.")
+
+    return {
+        "email": email,
+        "name": (payload.get("name") or email.split("@")[0]).strip()[:200],
+        "sub": payload.get("sub"),
+    }
+
+
+@router.post("/google", response_model=UserWithToken)
+async def login_with_google(
+    request: Request,
+    response: Response,
+    body: GoogleLoginRequest,
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Sign in or auto-register a Citizen via verified Google ID token (Web & Android)."""
+    import asyncio
+    import secrets
+
+    google_info = await asyncio.to_thread(_verify_google_id_token_sync, body.id_token)
+    email = google_info["email"]
+    display_name = google_info["name"]
+
+    limit_login_attempts(request, email)
+    repo = UserRepository(session)
+    user = await repo.get_by_email(email)
+    created_new = False
+
+    if not user:
+        random_pw = secrets.token_urlsafe(32)
+        hashed_pw = await hash_password_async(random_pw)
+        try:
+            user = await repo.create(
+                email=email,
+                name=display_name,
+                password_hash=hashed_pw,
+                role=UserRole.CITIZEN,
+                phone=None,
+            )
+            created_new = True
+        except IntegrityError:
+            await session.rollback()
+            user = await repo.get_by_email(email)
+            if not user:
+                raise HTTPException(status_code=409, detail="Unable to complete Google sign-in.")
+
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is deactivated. Contact support.")
+
+    await repo.update_last_login(user.id)
+
+    client_ip = request.client.host if request.client else None
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        client_ip = forwarded.split(",")[0].strip()
+    session.add(
+        AuditLog(
+            action="user_google_register" if created_new else "user_google_login",
+            entity_type="user",
+            entity_id=str(user.id),
+            actor_id=user.id,
+            actor_role=user.role.value,
+            ip_address=client_ip,
+            details={"email": user.email, "method": "google_id_token", "created_new": created_new},
+        )
+    )
+    await session.commit()
+    await session.refresh(user)
+
+    token = create_access_token(
+        data={"sub": str(user.id), "role": user.role.value},
+        expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    is_prod = settings.ENVIRONMENT.lower() in ("production", "prod")
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        secure=is_prod,
+        samesite="lax",
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+    return UserWithToken(user=_user_to_response(user), access_token=token, token_type="bearer")
+
+
 @router.post("/logout")
 async def logout(
     request: Request,

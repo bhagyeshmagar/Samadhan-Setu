@@ -17,6 +17,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.orm.complaint import Complaint, ComplaintTimeline, SLAEvent
 from app.models.orm.audit import AuditLog, Notification
 from app.models.orm.enums import ComplaintStatus, NotificationType
+from app.services.notification_service import schedule_citizen_stage_email
 
 logger = logging.getLogger("samadhan.sla_daemon")
 
@@ -43,6 +44,7 @@ async def run_sla_governance_sweep() -> dict:
     warned_count = 0
     breached_count = 0
     auto_closed_count = 0
+    pending_emails: list[dict] = []
 
     async with AsyncSessionLocal() as session:
         # Multi-worker guard: Use transaction-scoped advisory lock (pg_try_advisory_xact_lock)
@@ -112,18 +114,27 @@ async def run_sla_governance_sweep() -> dict:
                 )
 
                 # Citizen Notification
+                breach_title = "Statutory SLA Target Escalated"
+                breach_body = (
+                    f"Grievance #{c.complaint_number} has exceeded its mandated resolution window. "
+                    f"Urgency priority escalated to {c.priority_score:.2f} for administrative intervention."
+                )
                 session.add(
                     Notification(
                         user_id=c.citizen_id,
                         complaint_id=c.id,
                         type=NotificationType.ESCALATION,
-                        title="Statutory SLA Target Escalated",
-                        body=(
-                            f"Grievance #{c.complaint_number} has exceeded its mandated resolution window. "
-                            f"Urgency priority escalated to {c.priority_score:.2f} for administrative intervention."
-                        ),
+                        title=breach_title,
+                        body=breach_body,
                     )
                 )
+                pending_emails.append({
+                    "citizen_id": c.citizen_id,
+                    "complaint_number": c.complaint_number,
+                    "complaint_title": c.title,
+                    "stage_label": "Escalated (SLA Exceeded)",
+                    "summary_text": breach_body,
+                })
 
                 # AuditLog
                 session.add(
@@ -182,18 +193,27 @@ async def run_sla_governance_sweep() -> dict:
                         )
                     )
 
+                    warn_title = "Grievance SLA Progress Notification"
+                    warn_body = (
+                        f"Grievance #{c.complaint_number} is being actively processed. "
+                        "Departmental teams have received a resolution deadline reminder."
+                    )
                     session.add(
                         Notification(
                             user_id=c.citizen_id,
                             complaint_id=c.id,
                             type=NotificationType.SLA_WARNING,
-                            title="Grievance SLA Progress Notification",
-                            body=(
-                                f"Grievance #{c.complaint_number} is being actively processed. "
-                                "Departmental teams have received a resolution deadline reminder."
-                            ),
+                            title=warn_title,
+                            body=warn_body,
                         )
                     )
+                    pending_emails.append({
+                        "citizen_id": c.citizen_id,
+                        "complaint_number": c.complaint_number,
+                        "complaint_title": c.title,
+                        "stage_label": "SLA Progress Reminder",
+                        "summary_text": warn_body,
+                    })
 
                     session.add(
                         AuditLog(
@@ -232,15 +252,23 @@ async def run_sla_governance_sweep() -> dict:
                 )
             )
 
+            close_body = f"Grievance #{c.complaint_number} has been officially closed after 7 days without contestation."
             session.add(
                 Notification(
                     user_id=c.citizen_id,
                     complaint_id=c.id,
                     type=NotificationType.STATUS_CHANGE,
                     title="Grievance Officially Closed",
-                    body=f"Grievance #{c.complaint_number} has been officially closed after 7 days without contestation.",
+                    body=close_body,
                 )
             )
+            pending_emails.append({
+                "citizen_id": c.citizen_id,
+                "complaint_number": c.complaint_number,
+                "complaint_title": c.title,
+                "stage_label": "Closed",
+                "summary_text": close_body,
+            })
 
             session.add(
                 AuditLog(
@@ -258,6 +286,15 @@ async def run_sla_governance_sweep() -> dict:
 
         # Commit releases the xact lock automatically — no manual pg_advisory_unlock needed
         await session.commit()
+
+    for email_payload in pending_emails:
+        schedule_citizen_stage_email(
+            citizen_id=email_payload["citizen_id"],
+            complaint_number=email_payload["complaint_number"],
+            complaint_title=email_payload["complaint_title"],
+            stage_label=email_payload["stage_label"],
+            summary_text=email_payload["summary_text"],
+        )
 
     return {
         "timestamp": now.isoformat(),

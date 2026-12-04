@@ -5,7 +5,7 @@ import Link from 'next/link';
 import {
     ArrowRight, FileText, Activity,
     MapPin, Users, BarChart3, Info, ShieldCheck,
-    ChevronRight, Bell, Lock, Zap, ClipboardCheck
+    Bell, Lock, Zap, ClipboardCheck, Smartphone
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { useLanguage } from '@/lib/i18n';
@@ -15,6 +15,7 @@ import {
     computeDashboardSummaryFromAdminStats,
 } from '@/lib/dashboardSummary';
 import DashboardSummarySection from '@/components/DashboardSummarySection';
+import HomeShowcaseSections from '@/components/HomeShowcaseSections';
 
 function AnnouncementTicker({ t }) {
     const notices = [
@@ -145,19 +146,21 @@ export default function Home() {
             desc: t('tile_map_desc'),
             tone: 'var(--info)',
         },
-        {
-            href: '/notifications',
-            icon: <Info size={22} />,
-            label: t('notifications'),
-            desc: t('preferences_delivery_logs'),
-            tone: 'var(--text-secondary)',
-        },
-    ];
-
-    const steps = [
-        { num: '01', title: t('step1_title'), desc: t('step1_desc') },
-        { num: '02', title: t('step2_title'), desc: t('step2_desc') },
-        { num: '03', title: t('step3_title'), desc: t('step3_desc') },
+        ...(user && ['admin', 'super_admin'].includes(user.role)
+            ? [{
+                href: '/notifications',
+                icon: <Info size={22} />,
+                label: t('notification_settings'),
+                desc: t('preferences_delivery_logs'),
+                tone: 'var(--text-secondary)',
+            }]
+            : [{
+                href: '#mobile-app',
+                icon: <Smartphone size={22} />,
+                label: t('download_app_title'),
+                desc: t('app_showcase_badge'),
+                tone: 'var(--text-secondary)',
+            }]),
     ];
 
     return (
@@ -202,7 +205,7 @@ export default function Home() {
                         {/* CTAs */}
                         <div className="flex flex-wrap gap-3">
                             <Link href="/citizen/lodge" className="btn-primary text-sm px-6 py-3 whitespace-nowrap">
-                                {t('lodge_grievance')} <ArrowRight size={16} />
+                                <Smartphone size={16} /> {t('lodge_via_app_cta')} <ArrowRight size={16} />
                             </Link>
                             <Link href="/citizen/track" className="btn-outline text-sm px-6 py-3 whitespace-nowrap">
                                 {t('track_status')}
@@ -355,51 +358,10 @@ export default function Home() {
                 </div>
             </section>
 
-            {/* How it Works */}
-            <section
-                className="py-10 px-4 md:px-8"
-                style={{ background: 'var(--bg-section)', borderTop: '1px solid var(--border)', borderBottom: '1px solid var(--border)' }}
-            >
-                <div className="max-w-[1400px] mx-auto">
-                    <div className="mb-8">
-                        <h2 className="text-lg font-bold" style={{ color: 'var(--navy)' }}>
-                            {t('how_it_works')}
-                        </h2>
-                        <p className="text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                            {t('how_it_works_sub')}
-                        </p>
-                    </div>
+            {/* About Samadhan Setu, Citizen Grievance Journey & Mobile App QR Showcase */}
+            <HomeShowcaseSections />
 
-                    <div className="grid md:grid-cols-3 gap-0 relative">
-                        <div
-                            className="hidden md:block absolute top-[1.1rem] left-[16%] right-[16%] h-0.5 z-0"
-                            style={{ background: 'var(--border-mid)' }}
-                        />
-                        {steps.map((step, i) => (
-                            <div key={step.num} className="flex flex-col items-center text-center px-6 pb-6 relative z-10">
-                                <div className="step-circle mb-4 tabular-nums">
-                                    {step.num}
-                                </div>
-                                <h3 className="font-bold text-sm mb-1.5" style={{ color: 'var(--navy)' }}>
-                                    {step.title}
-                                </h3>
-                                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                                    {step.desc}
-                                </p>
-                                {i < steps.length - 1 && (
-                                    <ChevronRight
-                                        size={18}
-                                        className="md:hidden mt-4"
-                                        style={{ color: 'var(--border-strong)' }}
-                                    />
-                                )}
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            </section>
-
-            {/* Lower CTA Banner (Slightly warm orange on pitch dark in dark mode) */}
+            {/* Lower CTA Banner */}
             <section
                 className="py-10 px-4 md:px-8"
                 style={{
@@ -416,22 +378,22 @@ export default function Home() {
                             {t('cta_banner_sub')}
                         </p>
                     </div>
-                    <div className="flex gap-3 shrink-0">
+                    <div className="flex flex-wrap gap-3 shrink-0">
                         <Link
                             href="/citizen/lodge"
                             className="btn-saffron text-sm px-6 py-3 flex items-center gap-2 whitespace-nowrap"
                         >
-                            {t('lodge_grievance')} <ArrowRight size={15} />
+                            <Smartphone size={15} /> {t('get_android_app')} <ArrowRight size={15} />
                         </Link>
                         <Link
-                            href="/login"
+                            href="/citizen/track"
                             className="text-sm px-6 py-3 rounded-lg font-medium border transition-colors whitespace-nowrap"
                             style={{
                                 borderColor: 'var(--footer-border)',
                                 color: 'var(--footer-link-hover)',
                             }}
                         >
-                            {t('login')}
+                            {t('track_status')}
                         </Link>
                     </div>
                 </div>

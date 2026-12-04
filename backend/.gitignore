@@ -32,10 +32,21 @@ ENV/
 
 # Environment Variables & Secrets
 .env
+.env.*
+*.env
+!.env.example
 *.pem
+*.key
+*.p12
+*.secret
 firebase-credentials.json
 *firebase-credentials*.json
-serviceAccountKey.json
+*firebase-adminsdk*.json
+serviceAccountKey*.json
+*service-account*.json
+*client_secret*.json
+*credentials*.json
+token.json
 
 # Database
 *.sqlite3
@@ -66,3 +77,19 @@ error.txt
 *.log
 .pytest_cache/
 pytest_cache/
+
+# Media & archives
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.ico
+*.svg
+*.mp4
+*.mov
+*.avi
+*.mp3
+*.wav
+*.pdf
+*.zip

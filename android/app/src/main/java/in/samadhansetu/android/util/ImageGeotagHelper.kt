@@ -45,10 +45,12 @@ private data class ResolvedPlace(
  */
 object ImageGeotagHelper {
 
-    private const val MAX_DIMENSION = 1600
+    private const val MAX_DIMENSION = 1280
+    private const val STALE_CACHE_MS = 30L * 60L * 1000L
 
     fun createCaptureDestination(context: Context): Pair<File, Uri> {
         val dir = context.externalCacheDir ?: context.cacheDir
+        pruneStaleCacheFiles(dir)
         val file = File(dir, "samadhan_raw_${System.currentTimeMillis()}.jpg")
         val uri = FileProvider.getUriForFile(
             context,
@@ -56,6 +58,17 @@ object ImageGeotagHelper {
             file,
         )
         return file to uri
+    }
+
+    private fun pruneStaleCacheFiles(dir: File) {
+        val cutoff = System.currentTimeMillis() - STALE_CACHE_MS
+        dir.listFiles()?.forEach { f ->
+            if ((f.name.startsWith("samadhan_raw_") || f.name.startsWith("samadhan_geotag_")) &&
+                f.lastModified() < cutoff
+            ) {
+                runCatching { f.delete() }
+            }
+        }
     }
 
     /**
@@ -84,7 +97,11 @@ object ImageGeotagHelper {
         BitmapFactory.decodeFile(sourceFile.absolutePath, opts)
         val sampleSize = computeSampleSize(opts.outWidth, opts.outHeight, MAX_DIMENSION)
 
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inMutable = true
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
         val rawBitmap = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts)
             ?: return@withContext null
 
@@ -102,8 +119,12 @@ object ImageGeotagHelper {
             upright
         }
 
-        val mutable = scaled.copy(Bitmap.Config.ARGB_8888, true)
-        scaled.recycle()
+        // Reuse scaled bitmap in-place when already mutable ARGB_8888 to cut peak heap in half
+        val mutable = if (scaled.isMutable && scaled.config == Bitmap.Config.ARGB_8888) {
+            scaled
+        } else {
+            scaled.copy(Bitmap.Config.ARGB_8888, true).also { scaled.recycle() }
+        }
 
         val hasCoords = lat != null && lng != null
         val place = if (hasCoords) {
@@ -136,7 +157,7 @@ object ImageGeotagHelper {
         val dir = context.externalCacheDir ?: context.cacheDir
         val outFile = File(dir, "samadhan_geotag_${System.currentTimeMillis()}.jpg")
         FileOutputStream(outFile).use { fos ->
-            mutable.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+            mutable.compress(Bitmap.CompressFormat.JPEG, 84, fos)
         }
         mutable.recycle()
         sourceFile.delete()
