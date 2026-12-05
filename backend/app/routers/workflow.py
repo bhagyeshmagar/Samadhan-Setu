@@ -472,6 +472,7 @@ async def _serialize_complaints(session: AsyncSession, complaints: list[Complain
 
 
 async def _serialize_complaint(session: AsyncSession, c: Complaint) -> dict:
+    await session.refresh(c)
     return (await _serialize_complaints(session, [c]))[0]
 
 

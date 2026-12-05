@@ -224,3 +224,86 @@ def test_serialize_public_includes_comment_count_and_all_media_stages():
     assert out["inspection_images"] == [f"/api/media/{media_insp.id}"]
     assert out["resolution_proof"] == [f"/api/media/{media_res.id}"]
     assert out["verification_proof"] == [f"/api/media/{media_ver.id}"]
+
+
+def test_sla_daemon_schedule_email_matches_notification_signature():
+    import ast
+    import inspect
+    from pathlib import Path
+    from app.services.notification_service import schedule_citizen_stage_email
+
+    sig_params = set(inspect.signature(schedule_citizen_stage_email).parameters)
+    files_to_check = [
+        Path(__file__).resolve().parents[1] / "app" / "services" / "sla_daemon.py",
+        Path(__file__).resolve().parents[1] / "app" / "routers" / "workflow.py",
+        Path(__file__).resolve().parents[1] / "app" / "repositories" / "complaint_repo.py",
+    ]
+    checked = 0
+    for file_path in files_to_check:
+        tree = ast.parse(file_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "schedule_citizen_stage_email":
+                kw_names = {kw.arg for kw in node.keywords if kw.arg is not None}
+                assert kw_names <= sig_params, f"{file_path.name} passed unexpected kwargs: {kw_names - sig_params}"
+                checked += 1
+    assert checked >= 3
+
+
+def test_admin_router_exposes_field_teams_crud_routes():
+    from app.routers.admin import router as admin_router
+
+    team_methods = {
+        (route.path, method)
+        for route in admin_router.routes
+        for method in getattr(route, "methods", set())
+        if "/teams" in getattr(route, "path", "")
+    }
+    assert ("/api/admin/teams", "GET") in team_methods
+    assert ("/api/admin/teams", "POST") in team_methods
+    assert ("/api/admin/teams/{team_id}", "PUT") in team_methods
+    assert ("/api/admin/teams/{team_id}", "DELETE") in team_methods
+
+
+def test_notifications_router_exposes_channel_preferences_and_logs_routes():
+    from app.routers.notifications import router as notif_router
+
+    notif_routes = {
+        (route.path, method)
+        for route in notif_router.routes
+        for method in getattr(route, "methods", set())
+    }
+    assert ("/api/notifications/preferences", "GET") in notif_routes
+    assert ("/api/notifications/preferences", "PUT") in notif_routes
+    assert ("/api/notifications/logs", "GET") in notif_routes
+    assert ("/api/notifications/dispatch/gmail", "POST") in notif_routes
+    assert ("/api/notifications/dispatch/whatsapp", "POST") in notif_routes
+    assert ("/api/notifications/test", "POST") in notif_routes
+
+
+def test_serialize_complaint_refreshes_expired_attributes():
+    from app.routers import workflow
+
+    called = []
+
+    class _FakeSession:
+        async def refresh(self, obj):
+            called.append(("refresh", obj))
+
+    async def _fake_serialize_many(_sess, items):
+        called.append(("serialize_many", items))
+        return [{"id": items[0].id}]
+
+    orig = workflow._serialize_complaints
+    workflow._serialize_complaints = _fake_serialize_many
+    try:
+        dummy = SimpleNamespace(id="c-1")
+        coro = workflow._serialize_complaint(_FakeSession(), dummy)
+        try:
+            coro.send(None)
+            raise AssertionError("Expected coroutine to complete without awaiting I/O")
+        except StopIteration as exc:
+            out = exc.value
+        assert out == {"id": "c-1"}
+        assert called == [("refresh", dummy), ("serialize_many", [dummy])]
+    finally:
+        workflow._serialize_complaints = orig

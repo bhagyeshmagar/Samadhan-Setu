@@ -7,6 +7,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -224,10 +225,7 @@ async def login_json(
     return UserWithToken(user=_user_to_response(user), access_token=token, token_type="bearer")
 
 
-from pydantic import BaseModel as _BaseModel
-
-
-class GoogleLoginRequest(_BaseModel):
+class GoogleLoginRequest(BaseModel):
     id_token: str
 
 

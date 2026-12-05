@@ -312,3 +312,222 @@ async def dispatch_whatsapp_notification(to_phone: str, message: str) -> dict:
     """Send a WhatsApp alert asynchronously via Meta Cloud API or return fallback URL."""
     return await asyncio.to_thread(_send_whatsapp_sync, to_phone, message)
 
+
+NOTIFICATION_EVENTS = [
+    {
+        "key": "complaint_lodged",
+        "label": "Grievance Lodged Confirmation",
+        "description": "Confirmation receipt when a new civic grievance is registered and routed to a department.",
+    },
+    {
+        "key": "assignment",
+        "label": "Inspector & Field Team Assignments",
+        "description": "Alerts when an inspection officer, field repair squad, or post-repair verifier is assigned or reassigned.",
+    },
+    {
+        "key": "status_resolution",
+        "label": "Status Updates & Final Resolution",
+        "description": "Progress milestones, field inspection submissions, proof uploads, and final approved resolutions.",
+    },
+    {
+        "key": "sla_escalation",
+        "label": "SLA Deadline Warnings & Escalations",
+        "description": "Urgent alerts when a grievance crosses 75% of its statutory resolution window or breaches SLA.",
+    },
+    {
+        "key": "appeal_adjudication",
+        "label": "Appeal Submission & Adjudication Decisions",
+        "description": "Notifications when a citizen files an appeal or a supervisor issues an appellate ruling.",
+    },
+]
+VALID_NOTIFICATION_EVENT_KEYS = [e["key"] for e in NOTIFICATION_EVENTS]
+
+
+def is_whatsapp_cloud_configured() -> bool:
+    return bool(
+        settings.WHATSAPP_ACCESS_TOKEN
+        and settings.WHATSAPP_ACCESS_TOKEN.strip()
+        and settings.WHATSAPP_PHONE_NUMBER_ID
+        and settings.WHATSAPP_PHONE_NUMBER_ID.strip()
+    )
+
+
+def get_notification_capabilities() -> dict:
+    return {
+        "gmail_oauth_supported": True,
+        "whatsapp_cloud_configured": is_whatsapp_cloud_configured(),
+        "whatsapp_fallback_supported": True,
+    }
+
+
+def is_valid_email(email: Optional[str]) -> bool:
+    import re
+
+    clean = str(email or "").strip()
+    if not clean or len(clean) > 254 or "\r" in clean or "\n" in clean:
+        return False
+    return bool(re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$", clean))
+
+
+def infer_event_type_from_title(title: Optional[str]) -> str:
+    lower = str(title or "").lower()
+    if "appeal" in lower or "adjudicat" in lower:
+        return "appeal_adjudication"
+    if any(k in lower for k in ("sla", "escalat", "breach", "overdue")):
+        return "sla_escalation"
+    if any(k in lower for k in ("registered", "lodged", "new grievance intake")):
+        return "complaint_lodged"
+    if any(k in lower for k in ("assign", "work order", "rework", "verification assigned", "re-verification")):
+        return "assignment"
+    return "status_resolution"
+
+
+def build_channel_payload(
+    *,
+    event_type: str = "status_resolution",
+    title: Optional[str] = None,
+    body: Optional[str] = None,
+    complaint_number: Optional[str] = None,
+    recipient_name: Optional[str] = None,
+) -> dict:
+    event_label = next((e["label"] for e in NOTIFICATION_EVENTS if e["key"] == event_type), "Grievance Update")
+    clean_title = str(title or event_label).replace("\r", " ").replace("\n", " ").strip()[:240]
+    subject = clean_title if clean_title.startswith("[Samadhan Setu]") else f"[Samadhan Setu] {clean_title}"
+    greeting = f"Dear {recipient_name}," if recipient_name else "Hello,"
+    clean_body = str(body or "").strip()
+    ref_line = f"Grievance Reference: {complaint_number}\n" if complaint_number else ""
+
+    text_body = "\n".join([
+        greeting,
+        "",
+        clean_body,
+        "",
+        f"{ref_line}Event Category: {event_label}",
+        "Portal: Samadhan Setu — Civic Grievance Redressal System",
+    ])
+    html_body = _build_stage_email_html(
+        complaint_number=complaint_number or "N/A",
+        stage_label=event_label,
+        title=clean_title,
+        details=clean_body,
+    )
+    wa_lines = [f"*Samadhan Setu — {clean_title}*"]
+    if complaint_number:
+        wa_lines.append(f"Ref: {complaint_number}")
+    if clean_body:
+        wa_lines.append(clean_body)
+    wa_lines.append(f"Category: {event_label}")
+    return {
+        "subject": subject,
+        "text_body": text_body,
+        "html_body": html_body,
+        "whatsapp_text": "\n".join(wa_lines),
+        "event_label": event_label,
+    }
+
+
+def _send_gmail_api_sync(
+    *,
+    access_token: str,
+    to_email: str,
+    subject: str,
+    text_body: str,
+    html_body: Optional[str] = None,
+) -> dict:
+    import base64
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    import json
+    import urllib.error
+    import urllib.request
+
+    if not access_token or not isinstance(access_token, str):
+        return {
+            "ok": False,
+            "status": "failed",
+            "provider_message_id": None,
+            "error": "Connect your Google account with Sign in with Google before sending via Gmail.",
+            "auth_expired": False,
+        }
+    if not is_valid_email(to_email):
+        return {
+            "ok": False,
+            "status": "failed",
+            "provider_message_id": None,
+            "error": "Recipient email address is invalid.",
+            "auth_expired": False,
+        }
+
+    msg = MIMEMultipart("alternative")
+    msg["To"] = str(to_email).replace("\r", "").replace("\n", "").strip()
+    msg["Subject"] = str(subject).replace("\r", " ").replace("\n", " ").strip()[:240]
+    msg.attach(MIMEText(text_body or "", "plain", "utf-8"))
+    msg.attach(MIMEText(html_body or text_body or "", "html", "utf-8"))
+    raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii").rstrip("=")
+
+    req = urllib.request.Request(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        data=json.dumps({"raw": raw_b64}).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {access_token.strip()}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return {
+                "ok": True,
+                "status": "sent",
+                "provider_message_id": data.get("id"),
+                "error": None,
+                "auth_expired": False,
+            }
+    except urllib.error.HTTPError as exc:
+        raw_err = exc.read().decode("utf-8", errors="ignore")
+        try:
+            err_msg = json.loads(raw_err).get("error", {}).get("message")
+        except Exception:
+            err_msg = None
+        if not err_msg:
+            err_msg = (
+                "Your Google session expired. Please reconnect with Sign in with Google."
+                if exc.code == 401
+                else f"Gmail API returned HTTP {exc.code}"
+            )
+        return {
+            "ok": False,
+            "status": "failed",
+            "provider_message_id": None,
+            "error": err_msg,
+            "auth_expired": exc.code in (401, 403),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status": "failed",
+            "provider_message_id": None,
+            "error": str(exc) or "Unable to reach Gmail API.",
+            "auth_expired": False,
+        }
+
+
+async def dispatch_gmail_api_message(
+    *,
+    access_token: str,
+    to_email: str,
+    subject: str,
+    text_body: str,
+    html_body: Optional[str] = None,
+) -> dict:
+    """Dispatch an email via the caller's Gmail OAuth access token."""
+    return await asyncio.to_thread(
+        _send_gmail_api_sync,
+        access_token=access_token,
+        to_email=to_email,
+        subject=subject,
+        text_body=text_body,
+        html_body=html_body,
+    )
+

@@ -21,7 +21,13 @@ from .complaint import (
     ComplaintComment,
 )
 from .team import Team, TaskAssignment, AssignmentLog
-from .audit import AuditLog, Notification, compute_audit_hash
+from .audit import (
+    AuditLog,
+    Notification,
+    NotificationPreference,
+    NotificationDeliveryLog,
+    compute_audit_hash,
+)
 from .ai import AIAnalysisResult
 
 
@@ -48,6 +54,8 @@ __all__ = [
     "AssignmentLog",
     "AuditLog",
     "Notification",
+    "NotificationPreference",
+    "NotificationDeliveryLog",
     "AIAnalysisResult",
     "AIResult",
     "SLAEvent",

@@ -97,3 +97,83 @@ class Notification(Base):
 
     user: Mapped["User"] = relationship("User", back_populates="notifications")
     complaint: Mapped[Optional["Complaint"]] = relationship("Complaint")
+
+
+class NotificationPreference(Base):
+    __tablename__ = "notification_preferences"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    gmail_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    gmail_address: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    whatsapp_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    whatsapp_phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    events: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    user: Mapped["User"] = relationship("User")
+
+
+class NotificationDeliveryLog(Base):
+    __tablename__ = "notification_delivery_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    notification_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("notifications.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    recipient_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    complaint_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("complaints.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    complaint_number: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    event_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="status_resolution", server_default="status_resolution"
+    )
+    channel: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    recipient: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    message_preview: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    text_body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    html_body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="queued", server_default="queued", index=True
+    )
+    mode: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    provider_message_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    fallback_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    dispatched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped["User"] = relationship("User")
+    complaint: Mapped[Optional["Complaint"]] = relationship("Complaint")
+    notification: Mapped[Optional["Notification"]] = relationship("Notification")

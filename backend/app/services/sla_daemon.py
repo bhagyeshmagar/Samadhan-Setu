@@ -291,9 +291,9 @@ async def run_sla_governance_sweep() -> dict:
         schedule_citizen_stage_email(
             citizen_id=email_payload["citizen_id"],
             complaint_number=email_payload["complaint_number"],
-            complaint_title=email_payload["complaint_title"],
-            stage_label=email_payload["stage_label"],
-            summary_text=email_payload["summary_text"],
+            title=email_payload["complaint_title"],
+            stage_status=email_payload["stage_label"],
+            notes=email_payload["summary_text"],
         )
 
     return {
