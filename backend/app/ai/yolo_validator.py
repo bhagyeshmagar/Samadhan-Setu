@@ -10,6 +10,7 @@ Falls back gracefully if model/image is unavailable.
 """
 import os
 import logging
+import tempfile
 from typing import Dict, Any, List
 
 logger = logging.getLogger(__name__)
@@ -17,6 +18,8 @@ logger = logging.getLogger(__name__)
 # Lazy-loaded model
 _model = None
 _MODEL_AVAILABLE = None
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_YOLO_WEIGHTS_NAME = "yolov8n.pt"
 
 # Category-to-relevant-objects mapping (COCO classes)
 CATEGORY_RELEVANCE = {
@@ -48,6 +51,16 @@ CATEGORY_RELEVANCE = {
 }
 
 
+def _resolve_weights_path() -> str:
+    """Resolve local cache location for YOLOv8n weights so repo root stays clean."""
+    root_weights = os.path.join(_BACKEND_DIR, _YOLO_WEIGHTS_NAME)
+    if os.path.isfile(root_weights):
+        return root_weights
+    cache_dir = os.path.join(_BACKEND_DIR, ".cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    return os.path.join(cache_dir, _YOLO_WEIGHTS_NAME)
+
+
 def _load_model():
     """Lazy-load YOLOv8n model."""
     global _model, _MODEL_AVAILABLE
@@ -59,9 +72,14 @@ def _load_model():
         return _model
 
     try:
+        os.environ.setdefault(
+            "YOLO_CONFIG_DIR",
+            os.path.join(tempfile.gettempdir(), "samadhan_ultralytics"),
+        )
         from ultralytics import YOLO
-        logger.info("[YOLO] Loading YOLOv8n model...")
-        _model = YOLO("yolov8n.pt")
+        weights_path = _resolve_weights_path()
+        logger.info(f"[YOLO] Loading YOLOv8n model ({weights_path})...")
+        _model = YOLO(weights_path)
         _MODEL_AVAILABLE = True
         logger.info("[YOLO] Model loaded successfully")
         return _model

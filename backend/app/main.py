@@ -29,17 +29,25 @@ async def lifespan(app: FastAPI):
     print("[OK] PostgreSQL connection verified.")
 
     import asyncio
+    import os
     from app.services.sla_daemon import sla_background_loop
+    from app.services.ai_bridge import ai_bridge
+
     sla_task = asyncio.create_task(sla_background_loop(300))
+    ai_warmup_task = None
+    if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("DISABLE_AI_WARMUP", "0") != "1":
+        ai_warmup_task = asyncio.create_task(ai_bridge.warmup_models_async())
 
     yield
 
-    # Graceful shutdown: cancel SLA background task and await its completion
-    sla_task.cancel()
-    try:
-        await sla_task
-    except (asyncio.CancelledError, Exception):
-        pass
+    # Graceful shutdown: cancel background tasks and await completion
+    for task in (sla_task, ai_warmup_task):
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     # Graceful disposal of pooled database connections
     try:

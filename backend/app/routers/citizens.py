@@ -209,7 +209,7 @@ async def submit_complaint(
             detail="Duplicate submission detected. Please wait 60 seconds before submitting the same grievance again."
         )
 
-    classification = ai_bridge.classify_complaint(complaint_data.description)
+    classification = await ai_bridge.classify_complaint_async(complaint_data.description)
 
     # M-07 FIX: Validate category against official municipal departments; fallback to AI triage
     valid_categories = {
@@ -260,7 +260,7 @@ async def submit_complaint(
     from app.models.orm.complaint import AIResult
     ai_record = AIResult(
         complaint_id=complaint.id,
-        model_name="Samadhan-Hybrid-Triage-v2",
+        model_name=classification.get("model_name") or "Samadhan-Hybrid-Triage-v2",
         predicted_category=category,
         category_confidence=round(float(classification.get("confidence", 0.85)), 4),
         urgency_score=round(float(priority_result.get("breakdown", {}).get("urgency", 1.5)), 3),
@@ -323,7 +323,7 @@ async def preview_ai_classification(
     current_user: User = Depends(get_current_user),
 ):
     """Preview AI category + priority before submitting a complaint."""
-    classification = ai_bridge.classify_complaint(description)
+    classification = await ai_bridge.classify_complaint_async(description)
     priority_result = calculate_priority(description, classification["category"], 0)
     return ComplaintAIResponse(
         category=classification["category"],
@@ -356,7 +356,7 @@ async def check_similar_complaints(
             {"id": str(c.id), "text": c.description}
             for c in recent
         ]
-        matches = ai_bridge.get_similar_complaints(description, candidates, threshold=0.60)
+        matches = await ai_bridge.get_similar_complaints_async(description, candidates, threshold=0.60)
         score_map = {m["complaint_id"]: m["similarity_score"] for m in matches}
         similar = [
             {
@@ -545,7 +545,7 @@ async def upload_complaint_images(
             rejected.append({"filename": file.filename, "reason": str(exc)})
             continue
 
-        await repo.add_media_proof(
+        media_row = await repo.add_media_proof(
             complaint_id=complaint.id,
             media_type=MediaType.PROOF_PHOTO,
             s3_key=s3_key,
@@ -558,6 +558,12 @@ async def upload_complaint_images(
             device_info=exif_meta.get("device_info") if exif_meta else None,
             uploaded_by=current_user.id,
         )
+        from app.services.storage import storage as _storage
+        from app.services.ai_bridge import upsert_yolo_media_analysis
+        local_path = _storage.get_file_path(s3_key)
+        if local_path:
+            yolo_res = await ai_bridge.analyze_image_async(local_path, complaint.category)
+            await upsert_yolo_media_analysis(session, complaint, media_row.id, yolo_res)
         uploaded.append(file_url)
 
     await session.commit()
