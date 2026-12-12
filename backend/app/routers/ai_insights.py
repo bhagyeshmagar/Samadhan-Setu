@@ -68,7 +68,7 @@ async def classify_complaint_text(
     if len(body.description) < 10:
         raise HTTPException(status_code=422, detail="Description too short for classification")
 
-    classification = ai_bridge.classify_complaint(body.description)
+    classification = await ai_bridge.classify_complaint_async(body.description)
     priority_result = calculate_priority(body.description, classification["category"], upvotes=0)
 
     return AIClassifyResponse(
@@ -152,34 +152,36 @@ async def get_officer_ai_queue(
 # AI model health
 # ──────────────────────────────────────────────────────────────────────────────
 @router.get("/health")
-async def ai_health():
+async def ai_health(
+    session: AsyncSession = Depends(get_async_session),
+):
     """Public health ping for AI service subsystems."""
-    try:
-        result = ai_bridge.classify_complaint("Test road pothole issue near bus stop")
-        classifier_ok = bool(result and result.get("category"))
-    except Exception:
-        classifier_ok = False
+    import os
+    from ..models.orm import AIResult
 
-    return {
-        "status": "operational" if classifier_ok else "degraded",
-        "classifier": "healthy" if classifier_ok else "degraded",
-        "classifier_type": "rule_based_keywords",
-        "priority_engine": "healthy",
-        "components": {
-            "text_classifier": "operational (rule-based)" if classifier_ok else "degraded",
-            "sbert_similarity": "operational" if getattr(ai_bridge, 'sbert_available', False) else "unavailable (fallback: word-overlap)",
-            "priority_scoring_engine": "operational (rule-based)",
-            "spatial_clustering": "operational",
-        },
-        "overall": "healthy" if classifier_ok else "degraded",
-        "note": "Classification and priority use rule-based heuristics. ML models (DistilBERT, YOLO) are not yet wired.",
-    }
+    persisted_count = (await session.execute(select(func.count(AIResult.id)))).scalar() or 0
+    snapshot = ai_bridge.get_health_snapshot(persisted_inferences=persisted_count)
+
+    # Ensure models are warmed up on demand if background warmup has not started yet
+    if (
+        not os.getenv("PYTEST_CURRENT_TEST")
+        and os.getenv("DISABLE_AI_WARMUP", "0") != "1"
+        and not snapshot["warming_up"]
+        and not (snapshot["distilbert"] and snapshot["sbert"] and snapshot["yolo"])
+    ):
+        await ai_bridge.warmup_models_async()
+        snapshot = ai_bridge.get_health_snapshot(persisted_inferences=persisted_count)
+
+    return snapshot
 
 
 @router.get("/admin/model-health")
-async def ai_admin_model_health(current_user: User = Depends(require_admin)):
+async def ai_admin_model_health(
+    current_user: User = Depends(require_admin),
+    session: AsyncSession = Depends(get_async_session),
+):
     """L-09 FIX: Administrative inspection of model versions and engine health (requires admin)."""
-    return await ai_health()
+    return await ai_health(session=session)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -358,28 +360,50 @@ async def get_complaint_image_analysis(
 ):
     """
     Return AI image-analysis metadata for all media attached to a complaint.
-    Includes YOLO object counts, aHash fingerprints, and forensic flags.
-    Officers see full forensic details; citizens see only their own complaints.
+    Includes live YOLOv8 object detection, relevance scoring, and forensic flags.
     """
+    from ..models.orm.ai import AIAnalysisResult
+    from ..services.ai_bridge import upsert_yolo_media_analysis
+    from ..services.storage import storage
+
     c = await get_visible_complaint(complaint_id, current_user, session, allow_public=True)
+    analysis_row = (
+        await session.execute(select(AIAnalysisResult).where(AIAnalysisResult.complaint_id == c.id))
+    ).scalar_one_or_none()
+    yolo_media_map = dict((analysis_row.raw_model_outputs or {}).get("yolo_media") or {}) if analysis_row else {}
+    updated_yolo = False
 
     media_analyses = []
     for m in c.media or []:
-        # Expose stored YOLO / forensic metadata when available
-        ai_meta = getattr(m, "ai_metadata", None) or {}
+        mid_str = str(m.id)
+        yolo_meta = yolo_media_map.get(mid_str)
+        if not yolo_meta and storage.backend == "local":
+            local_path = storage.get_file_path(m.s3_key)
+            if local_path:
+                yolo_res = await ai_bridge.analyze_image_async(local_path, c.category)
+                persisted = await upsert_yolo_media_analysis(session, c, m.id, yolo_res)
+                if persisted:
+                    yolo_meta = persisted
+                    updated_yolo = True
+
+        yolo_meta = yolo_meta or {}
         media_analyses.append({
-            "media_id": str(m.id),
+            "media_id": mid_str,
             "media_type": m.media_type.value if hasattr(m.media_type, "value") else str(m.media_type),
             "file_name": m.file_name,
-            "url": (getattr(m, "file_url", None) or m.s3_key or ""),
-            "perceptual_hash": getattr(m, "perceptual_hash", None),
-            "is_duplicate_flagged": getattr(m, "is_duplicate", False),
-            "has_watermark": getattr(m, "has_watermark", False),
-            "ai_labels": ai_meta.get("yolo_labels", []),
-            "ai_confidence": ai_meta.get("confidence", None),
-            "forensic_verified": ai_meta.get("forensic_verified", None),
+            "url": f"/api/media/{m.id}",
+            "has_watermark": bool(getattr(m, "has_watermark", False)),
+            "ai_labels": yolo_meta.get("yolo_labels", []),
+            "object_count": yolo_meta.get("object_count", 0),
+            "ai_confidence": yolo_meta.get("confidence", None),
+            "quality_flag": yolo_meta.get("quality_flag", None),
+            "relevance_score": yolo_meta.get("relevance_score", None),
+            "visual_severity": yolo_meta.get("visual_severity", None),
             "created_at": m.created_at.isoformat() if m.created_at else None,
         })
+
+    if updated_yolo:
+        await session.commit()
 
     return {
         "complaint_id": str(c.id),
@@ -429,7 +453,7 @@ async def rerun_complaint_analysis(
     old_priority = c.priority.value
     old_score = c.priority_score
 
-    classification = ai_bridge.classify_complaint(c.description)
+    classification = await ai_bridge.classify_complaint_async(c.description)
     priority_res = calculate_priority(c.description, classification["category"], c.vote_count)
 
     c.priority = ComplaintPriority(priority_res["priority"].lower())

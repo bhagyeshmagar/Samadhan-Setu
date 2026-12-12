@@ -307,3 +307,84 @@ def test_serialize_complaint_refreshes_expired_attributes():
         assert called == [("refresh", dummy), ("serialize_many", [dummy])]
     finally:
         workflow._serialize_complaints = orig
+
+
+def test_ai_bridge_health_snapshot_and_yolo_entry_contract():
+    import importlib.util
+    from pathlib import Path
+
+    ai_bridge_path = Path(__file__).resolve().parents[1] / "app" / "services" / "ai_bridge.py"
+    spec = importlib.util.spec_from_file_location("app.services._ai_bridge_contract", ai_bridge_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    snap = mod.AIBridge.get_health_snapshot(persisted_inferences=5)
+    for key in (
+        "distilbert",
+        "sbert",
+        "yolo",
+        "total_inferences",
+        "avg_latency_ms",
+        "fallback_rate",
+        "components",
+    ):
+        assert key in snap, f"Missing health key: {key}"
+    assert isinstance(snap["distilbert"], bool)
+    assert isinstance(snap["sbert"], bool)
+    assert isinstance(snap["yolo"], bool)
+    assert snap["total_inferences"] >= 5
+    assert isinstance(snap["avg_latency_ms"], (int, float))
+    assert isinstance(snap["fallback_rate"], (int, float))
+
+    entry = mod.format_yolo_media_entry(
+        {
+            "detected_classes": ["pothole", "car"],
+            "detections": [{"label": "pothole", "confidence": 0.91}],
+            "object_count": 1,
+            "confidence_avg": 0.91,
+            "quality_flag": "ok",
+            "relevance": {"relevance_score": 0.88},
+            "visual_severity": {"severity_label": "High"},
+        }
+    )
+    assert entry["yolo_labels"] == ["pothole", "car"]
+    assert entry["detections"] == [{"label": "pothole", "confidence": 0.91}]
+    assert entry["object_count"] == 1
+    assert entry["confidence"] == 0.91
+    assert entry["quality_flag"] == "ok"
+    assert entry["relevance_score"] == 0.88
+    assert entry["visual_severity"] == "High"
+
+
+def test_ai_routers_wire_health_and_yolo_analysis():
+    import ast
+    from pathlib import Path
+    from app.routers.ai_insights import router as ai_router
+
+    ai_routes = {
+        (route.path, method)
+        for route in ai_router.routes
+        for method in getattr(route, "methods", set())
+    }
+    assert ("/api/ai/health", "GET") in ai_routes
+    assert ("/api/ai/admin/model-health", "GET") in ai_routes
+    assert ("/api/ai/complaint/{complaint_id}/image-analysis", "GET") in ai_routes
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    ai_insights_src = (backend_dir / "app" / "routers" / "ai_insights.py").read_text(encoding="utf-8")
+    citizens_src = (backend_dir / "app" / "routers" / "citizens.py").read_text(encoding="utf-8")
+
+    ai_tree = ast.parse(ai_insights_src)
+    ai_attrs = {node.attr for node in ast.walk(ai_tree) if isinstance(node, ast.Attribute)}
+    ai_names = {node.id for node in ast.walk(ai_tree) if isinstance(node, ast.Name)}
+    assert "get_health_snapshot" in ai_attrs
+    assert "classify_complaint_async" in ai_attrs
+    assert "upsert_yolo_media_analysis" in ai_names
+
+    cit_tree = ast.parse(citizens_src)
+    cit_attrs = {node.attr for node in ast.walk(cit_tree) if isinstance(node, ast.Attribute)}
+    cit_names = {node.id for node in ast.walk(cit_tree) if isinstance(node, ast.Name)}
+    assert "classify_complaint_async" in cit_attrs
+    assert "get_similar_complaints_async" in cit_attrs
+    assert "upsert_yolo_media_analysis" in cit_names
