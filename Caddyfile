@@ -1,0 +1,60 @@
+# Samadhan Setu — Caddy Reverse Proxy with Automatic HTTPS (Let's Encrypt)
+#
+# Host install on EC2 Ubuntu:
+#   sudo apt-get install -y caddy
+#   sudo cp Caddyfile /etc/caddy/Caddyfile
+#   # Set your real DuckDNS / custom domain (or edit the default below):
+#   #   sudo systemctl edit caddy  ->  [Service]\nEnvironment="DOMAIN=yourname.duckdns.org"
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+#
+# Note: Routes /api/session and /api/config/firebase to Next.js,
+# all other /api/*, /health, /docs, /redoc, /openapi.json to FastAPI,
+# and all page/asset traffic to Next.js on the same HTTPS origin (no CORS issues).
+
+{$DOMAIN:samadhan-demo.duckdns.org} {
+	encode zstd gzip
+
+	# Allow multi-photo uploads (up to 5 x 5 MB images + multipart overhead)
+	request_body {
+		max_size 30MB
+	}
+
+	# Keep Live Geotagged Camera & Auto-GPS enabled in browsers / PWA
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), microphone=(), geolocation=(self)"
+	}
+
+	# Next.js App Router API handlers (MUST stay on frontend, NOT FastAPI)
+	@next_api {
+		path /api/session /api/session/* /api/config/firebase /api/config/firebase/*
+	}
+
+	# FastAPI backend routes
+	@backend_api {
+		path /api /api/* /health /docs /docs/* /redoc /redoc/* /openapi.json
+	}
+
+	route {
+		handle @next_api {
+			reverse_proxy {$FRONTEND_UPSTREAM:127.0.0.1:3000}
+		}
+
+		handle @backend_api {
+			reverse_proxy {$BACKEND_UPSTREAM:127.0.0.1:8000} {
+				# Extra headroom for CPU inference (DistilBERT + SBERT + YOLOv8)
+				transport http {
+					read_timeout 120s
+					write_timeout 120s
+				}
+			}
+		}
+
+		handle {
+			reverse_proxy {$FRONTEND_UPSTREAM:127.0.0.1:3000}
+		}
+	}
+}
