@@ -37,6 +37,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        PRELOAD_AI_MODELS: ${PRELOAD_AI_MODELS:-1}
     container_name: samadhan_backend
     restart: unless-stopped
     depends_on:
@@ -46,6 +48,8 @@ services:
         condition: service_healthy
     environment:
       ENVIRONMENT: production
+      PORT: "8000"
+      WEB_CONCURRENCY: "1"
       DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@db:5432/samadhan_setu
       SYNC_DATABASE_URL: postgresql+psycopg2://postgres:postgrespassword@db:5432/samadhan_setu
       REDIS_URL: redis://redis:6379/0

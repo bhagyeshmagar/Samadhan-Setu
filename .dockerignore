@@ -1,0 +1,33 @@
+# Version control & IDE
+.git
+.gitignore
+.github
+.vscode
+
+# Frontend, mobile, and root JS artifacts (not needed in backend image)
+frontend
+android
+node_modules
+.venv
+package.json
+package-lock.json
+bun.lock
+metadata.json
+README.md
+PROJECT_DOCUMENTATION.txt
+
+# Local Python environments, caches, and tests
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+backend/venv
+backend/.cache
+backend/embeddings_cache
+backend/tests
+
+# Secrets and local runtime data (NEVER bake into images)
+**/.env
+**/.env.*
+!**/.env.example
+backend/uploads
