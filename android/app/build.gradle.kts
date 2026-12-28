@@ -35,7 +35,7 @@ android {
         buildConfigField(
             "String",
             "CLOUD_API_BASE_URL",
-            "\"https://ais-pre-wjyvumhdyji3gkejck4p2g-197793498941.asia-southeast1.run.app\"",
+            "\"https://samadhansetu.duckdns.org\"",
         )
         buildConfigField(
             "String",
@@ -45,7 +45,7 @@ android {
         buildConfigField(
             "String",
             "DEFAULT_API_BASE_URL",
-            "\"https://ais-pre-wjyvumhdyji3gkejck4p2g-197793498941.asia-southeast1.run.app\"",
+            "\"https://samadhansetu.duckdns.org\"",
         )
         val googleWebClientId = (project.findProperty("GOOGLE_WEB_CLIENT_ID") as? String)
             ?: System.getenv("GOOGLE_CLIENT_ID")
