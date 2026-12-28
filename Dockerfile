@@ -41,6 +41,10 @@ RUN pip install --upgrade pip && \
 COPY backend/requirements.txt /tmp/requirements.txt
 RUN pip install -r /tmp/requirements.txt
 
+# Replace GUI opencv-python (pulled by ultralytics) with headless build so slim
+# Linux servers do not require X11/libxcb shared libraries at build or runtime.
+RUN pip uninstall -y opencv-python && pip install opencv-python-headless
+
 RUN mkdir -p /opt/hf_cache /opt/yolo_cache && \
     if [ "$PRELOAD_AI_MODELS" = "1" ]; then \
       python -c "import os; \
@@ -79,6 +83,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
+    libxcb1 \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
